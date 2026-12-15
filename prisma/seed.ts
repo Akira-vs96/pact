@@ -1,6 +1,28 @@
 import { PrismaClient } from "@prisma/client";
+import {
+  BUNKER_CARDS_PART_1,
+} from "./seedData/bunkerCardsPart1";
+import {
+  BUNKER_CARDS_PART_2,
+} from "./seedData/bunkerCardsPart2";
+import {
+  BUNKER_CATASTROPHES,
+  BUNKER_CATEGORIES,
+  BUNKER_EVENTS,
+  BUNKER_FACILITIES,
+} from "./seedData/bunkerData";
+import { EMPIRE_BOT_WORDS_SEED, EMPIRE_THEMES_SEED } from "./seedData/empireData";
+import { MAFIA_ROLES_SEED } from "./seedData/mafiaData";
 
 const prisma = new PrismaClient();
+
+function normalizeWord(input: string): string {
+  return input
+    .trim()
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/\s+/g, " ");
+}
 
 async function main() {
   console.log("Seeding Pact (Пакт) 3NF dictionaries...");
@@ -44,7 +66,114 @@ async function main() {
     });
   }
 
-  // 2. Room Statuses
+  // 2. Play Modes
+  const playModes = [
+    {
+      code: "ONLINE",
+      label: "Онлайн",
+      description: "Созвон в Discord или Zoom — у каждого свой экран и полный интерфейс.",
+    },
+    {
+      code: "IN_PERSON",
+      label: "За одним столом (Живая встреча)",
+      description:
+        "Все в одной комнате со своими телефонами: шторка приватности от подглядывания и режим «Главный экран» для ТВ/ноутбука.",
+    },
+    {
+      code: "PASS_AND_PLAY",
+      label: "Один телефон на всех (Pass & Play)",
+      description:
+        "Передавайте одно устройство по кругу с защитным экраном «Передайте телефон игроку [Имя]».",
+    },
+  ];
+
+  for (const pm of playModes) {
+    await prisma.playMode.upsert({
+      where: { code: pm.code },
+      update: pm,
+      create: pm,
+    });
+  }
+
+  // 3. Game SubModes
+  const subModes = [
+    // Bunker
+    {
+      code: "BUNKER_CLASSIC",
+      gameTypeCode: "BUNKER",
+      title: "Классический стол",
+      howItPlays: "По очереди вскрываете по 1 карте и голосуете за лишнего, пока не останется ровно половина.",
+      phoneUsage: "Вскрытие карт, спецкарты и тайное голосование.",
+      bestFor: "Первой партии и спокойного тактического спора.",
+      sortOrder: 1,
+    },
+    {
+      code: "BUNKER_HARDCORE",
+      gameTypeCode: "BUNKER",
+      title: "Хардкор с событиями и 18+ хаосом",
+      howItPlays: "Каждый раунд сервер выбрасывает неожиданное ЧП в бункере, меняющее ценность уже вскрытых карт.",
+      phoneUsage: "Вскрытие карт, сводная таблица, события раундов и голосование.",
+      bestFor: "Опытных компаний, любящих неожиданные повороты.",
+      sortOrder: 2,
+    },
+    // Mafia
+    {
+      code: "MAFIA_AUTO_HOST",
+      gameTypeCode: "MAFIA",
+      title: "Голосовой Авто-ведущий (За одним столом)",
+      howItPlays: "Русский диктор и звуковые эффекты сами объявляют ночь, рассвет и ходы — никто не жертвует ролью.",
+      phoneUsage: "Тайная роль, ночные действия и голосование.",
+      bestFor: "Живой компании за одним столом без отдельного ведущего.",
+      sortOrder: 1,
+    },
+    {
+      code: "MAFIA_ONLINE",
+      gameTypeCode: "MAFIA",
+      title: "Тихий режим (Онлайн / Без озвучки)",
+      howItPlays: "Тихий интерфейс с таймерами фаз для игры через Discord, Zoom или чат.",
+      phoneUsage: "Все фазы и ночные действия на экране без звука.",
+      bestFor: "Созвонов или тихих вечеров.",
+      sortOrder: 2,
+    },
+    // Empire
+    {
+      code: "EMPIRE_FLASH",
+      gameTypeCode: "EMPIRE",
+      title: "Вспышка памяти (Живая игра без телефонов)",
+      howItPlays: "Все тайно вводят слово, затем отсчёт 5..1 и список вспыхивает на 5–10 сек и скрывается. Дальше играете вживую!",
+      phoneUsage: "Только ввод слова, вспышка списка и голосование за повторный показ.",
+      bestFor: "Шумной вечеринки вживую, чтобы отложить телефоны.",
+      sortOrder: 1,
+    },
+    {
+      code: "EMPIRE_INTERACTIVE",
+      gameTypeCode: "EMPIRE",
+      title: "Интерактивная Империя",
+      howItPlays: "После короткой вспышки списка вы отмечаете угадывания прямо в телефоне, а сайт строит дерево Империй.",
+      phoneUsage: "Ввод слова, выбор цели и учёт захватов на экране.",
+      bestFor: "Онлайн-встреч и компаний, любящих наглядную карту вассалов.",
+      sortOrder: 2,
+    },
+  ];
+
+  for (const sm of subModes) {
+    await prisma.gameSubMode.upsert({
+      where: { code: sm.code },
+      update: sm,
+      create: sm,
+    });
+  }
+
+  // Clean up deprecated EMPIRE_MULTI_SPY submode if present
+  await prisma.room.updateMany({
+    where: { subModeCode: "EMPIRE_MULTI_SPY" },
+    data: { subModeCode: "EMPIRE_FLASH" },
+  });
+  await prisma.gameSubMode.deleteMany({
+    where: { code: "EMPIRE_MULTI_SPY" },
+  });
+
+  // 4. Room Statuses
   const roomStatuses = [
     { code: "LOBBY", label: "Ожидание игроков" },
     { code: "IN_PROGRESS", label: "Игра идёт" },
@@ -59,7 +188,7 @@ async function main() {
     });
   }
 
-  // 3. Game Phases
+  // 5. Game Phases
   const gamePhases = [
     // Bunker
     { code: "BUNKER_CATASTROPHE", gameTypeCode: "BUNKER", label: "Катастрофа и бункер", stepOrder: 1 },
@@ -76,9 +205,11 @@ async function main() {
     { code: "MAFIA_RESULT", gameTypeCode: "MAFIA", label: "Финал партии", stepOrder: 6 },
     // Empire
     { code: "EMPIRE_SUBMIT", gameTypeCode: "EMPIRE", label: "Загадывание слов", stepOrder: 1 },
-    { code: "EMPIRE_MEMORIZE", gameTypeCode: "EMPIRE", label: "Запоминание списка", stepOrder: 2 },
-    { code: "EMPIRE_GUESS", gameTypeCode: "EMPIRE", label: "Захват империй", stepOrder: 3 },
-    { code: "EMPIRE_RESULT", gameTypeCode: "EMPIRE", label: "Коронация Императора", stepOrder: 4 },
+    { code: "EMPIRE_COUNTDOWN", gameTypeCode: "EMPIRE", label: "Обратный отсчёт", stepOrder: 2 },
+    { code: "EMPIRE_MEMORIZE", gameTypeCode: "EMPIRE", label: "Вспышка списка", stepOrder: 3 },
+    { code: "EMPIRE_LIVE_PLAY", gameTypeCode: "EMPIRE", label: "Живая игра", stepOrder: 4 },
+    { code: "EMPIRE_GUESS", gameTypeCode: "EMPIRE", label: "Захват империй", stepOrder: 5 },
+    { code: "EMPIRE_RESULT", gameTypeCode: "EMPIRE", label: "Коронация Императора", stepOrder: 6 },
   ];
 
   for (const gp of gamePhases) {
@@ -89,147 +220,44 @@ async function main() {
     });
   }
 
-  // 4. Bunker Catastrophes
-  const existingCatastrophes = await prisma.bunkerCatastrophe.count();
-  if (existingCatastrophes === 0) {
-    await prisma.bunkerCatastrophe.createMany({
-      data: [
-        {
-          title: "Ядерная зима",
-          description:
-            "Серия термоядерных ударов подняла в стратосферу миллионы тонн пепла. Температура на поверхности упала до -45°C, солнце не пробивается сквозь облака.",
-          severity: 18,
-          survivalRequirement: "Нужны врачи, инженеры энергосистем, агрономы и специалисты по радиационной защите.",
-        },
-        {
-          title: "Пандемия «Алый Штамм»",
-          description:
-            "Неизвестный вирус поражает нервную систему за 72 часа. Большие города опустели, а воздух снаружи остаётся опасным минимум 18 месяцев.",
-          severity: 17,
-          survivalRequirement: "Критически важны медики, биологи, химики и строгий контроль здоровья внутри убежища.",
-        },
-        {
-          title: "Пробуждение супервулкана",
-          description:
-            "Извержение кальдеры накрыло континент слоем вулканического пепла. Кислотные дожди разрушают технику, водоёмы отравлены серой.",
-          severity: 16,
-          survivalRequirement: "Потребуются специалисты по фильтрации воды, механики, геологи и организаторы.",
-        },
-        {
-          title: "Падение астероида «Апофис-Б»",
-          description:
-            "Удар космического тела вызвал глобальные цунами и серию землетрясений. Поверхность превратилась в руины с ядовитыми испарениями.",
-          severity: 19,
-          survivalRequirement: "Необходимы строители, спасатели, психологи и люди с крепким здоровьем.",
-        },
-        {
-          title: "Восстание автономного ИИ",
-          description:
-            "Военная нейросеть перехватила управление дронами и инфраструктурой. Любое радиоизлучение на поверхности мгновенно привлекает рои охотников.",
-          severity: 17,
-          survivalRequirement: "Ценны программисты, связисты, электрики и специалисты по маскировке.",
-        },
-        {
-          title: "Солнечная супервспышка",
-          description:
-            "Мощнейший корональный выброс выжег электросети и спутники по всей планете. Озоновый слой истончён, уровень УФ-излучения смертелен днём.",
-          severity: 15,
-          survivalRequirement: "Нужны инженеры-электронщики, ремесленники, врачи и люди с навыками выживания без сети.",
-        },
-        {
-          title: "Глобальное затопление",
-          description:
-            "Таяние глубинных ледников подняло уровень океана на 60 метров. Суша превратилась в редкие архипелаги с постоянными штормами.",
-          severity: 15,
-          survivalRequirement: "Пригодятся моряки, водолазы, инженеры гидросистем и повара.",
-        },
-        {
-          title: "Биологическая аномалия «Споры»",
-          description:
-            "Мутировавшие грибковые колонии за месяц захватили леса и сельхозугодья, выделяя токсичные споры при любом движении воздуха.",
-          severity: 16,
-          survivalRequirement: "Важны ботаники, врачи, специалисты по вентиляции и физической защите.",
-        },
-      ],
-    });
+  // 6. Bunker Catastrophes (idempotent by title)
+  const existingCats = await prisma.bunkerCatastrophe.findMany({ select: { id: true, title: true } });
+  const existingCatMap = new Map(existingCats.map((c) => [c.title, c.id]));
+  const catsToCreate = BUNKER_CATASTROPHES.filter((c) => !existingCatMap.has(c.title));
+  if (catsToCreate.length > 0) {
+    await prisma.bunkerCatastrophe.createMany({ data: catsToCreate });
+  }
+  for (const c of BUNKER_CATASTROPHES) {
+    const id = existingCatMap.get(c.title);
+    if (id) {
+      await prisma.bunkerCatastrophe.update({ where: { id }, data: { isAdult: c.isAdult } });
+    }
   }
 
-  // 5. Bunker Facilities
-  const existingFacilities = await prisma.bunkerFacility.count();
-  if (existingFacilities === 0) {
-    await prisma.bunkerFacility.createMany({
-      data: [
-        {
-          title: "Бункер «Гранит-4»",
-          areaSqm: 180,
-          foodMonths: 14,
-          conditionNote: "Законсервированная военная станция с автономным дизель-генератором и медблоком.",
-          problemDescription: "Неисправна система очистки воды — требует регулярного ручного ремонта.",
-        },
-        {
-          title: "Убежище «Ковчег-М»",
-          areaSqm: 220,
-          foodMonths: 10,
-          conditionNote: "Бывшая научная лаборатория глубокого заложения с гидропонной теплицей.",
-          problemDescription: "Запас еды невелик, нужно срочно наладить выращивание культур.",
-        },
-        {
-          title: "Станция «Метро-9»",
-          areaSqm: 150,
-          foodMonths: 18,
-          conditionNote: "Глубокий технический узел под городом с гермозатворами и складом консервов.",
-          problemDescription: "Высокая влажность и риск протечек грунтовых вод в жилом отсеке.",
-        },
-        {
-          title: "Шахта «Кедр»",
-          areaSqm: 240,
-          foodMonths: 12,
-          conditionNote: "Переоборудованная ракетная шахта с геотермальным отоплением и мастерской.",
-          problemDescription: "Полностью отсутствует медицинский инвентарь — надежда только на личный багаж и навыки.",
-        },
-        {
-          title: "Комплекс «Аврора»",
-          areaSqm: 195,
-          foodMonths: 16,
-          conditionNote: "Частное элитное убежище с библиотекой, тренажёрным залом и солнечными коллекторами.",
-          problemDescription: "Гермодверь заклинивает, а фильтры воздуха изношены на 70%.",
-        },
-        {
-          title: "Объект «Сфера-2»",
-          areaSqm: 165,
-          foodMonths: 20,
-          conditionNote: "Автономный склад госрезерва с мощной вентиляцией и системой рециркуляции.",
-          problemDescription: "Очень тесные каюты — высок риск психологических конфликтов.",
-        },
-        {
-          title: "Бункер «Маяк»",
-          areaSqm: 210,
-          foodMonths: 11,
-          conditionNote: "Прибрежный командный пункт с радиорубкой и резервной опреснительной установкой.",
-          problemDescription: "Периодические перебои с электропитанием на основном контуре.",
-        },
-        {
-          title: "Форт «Титан»",
-          areaSqm: 260,
-          foodMonths: 15,
-          conditionNote: "Промышленный подземный ангар с инструментами, сварочным постом и арсеналом.",
-          problemDescription: "Плохая теплоизоляция — температура внутри не поднимается выше +12°C.",
-        },
-      ],
-    });
+  // 7. Bunker Facilities (idempotent by title)
+  const existingFacs = await prisma.bunkerFacility.findMany({ select: { id: true, title: true } });
+  const existingFacMap = new Map(existingFacs.map((f) => [f.title, f.id]));
+  const facsToCreate = BUNKER_FACILITIES.filter((f) => !existingFacMap.has(f.title));
+  if (facsToCreate.length > 0) {
+    await prisma.bunkerFacility.createMany({ data: facsToCreate });
+  }
+  for (const f of BUNKER_FACILITIES) {
+    const id = existingFacMap.get(f.title);
+    if (id) {
+      await prisma.bunkerFacility.update({ where: { id }, data: { isAdult: f.isAdult } });
+    }
   }
 
-  // 6. Bunker Card Categories
-  const categories = [
-    { code: "PROFESSION", label: "Профессия", isMandatoryFirstRound: true, sortOrder: 1 },
-    { code: "BIOLOGY", label: "Биология", isMandatoryFirstRound: false, sortOrder: 2 },
-    { code: "HEALTH", label: "Здоровье и фобия", isMandatoryFirstRound: false, sortOrder: 3 },
-    { code: "HOBBY", label: "Хобби", isMandatoryFirstRound: false, sortOrder: 4 },
-    { code: "LUGGAGE", label: "Багаж", isMandatoryFirstRound: false, sortOrder: 5 },
-    { code: "SPECIAL_ACTION", label: "Особая карта", isMandatoryFirstRound: false, sortOrder: 6 },
-  ];
+  // 8. Bunker Events (idempotent by title)
+  const existingEvents = await prisma.bunkerEvent.findMany({ select: { id: true, title: true } });
+  const existingEventSet = new Set(existingEvents.map((e) => e.title));
+  const eventsToCreate = BUNKER_EVENTS.filter((e) => !existingEventSet.has(e.title));
+  if (eventsToCreate.length > 0) {
+    await prisma.bunkerEvent.createMany({ data: eventsToCreate });
+  }
 
-  for (const cat of categories) {
+  // 9. Bunker Card Categories
+  for (const cat of BUNKER_CATEGORIES) {
     await prisma.bunkerCardCategory.upsert({
       where: { code: cat.code },
       update: cat,
@@ -237,293 +265,23 @@ async function main() {
     });
   }
 
-  // 7. Bunker Cards (20+ per category to guarantee uniqueness for 16+ players)
-  const existingCards = await prisma.bunkerCard.count();
-  if (existingCards === 0) {
-    await prisma.bunkerCard.createMany({
-      data: [
-        // PROFESSIONS (22)
-        { categoryCode: "PROFESSION", title: "Военный хирург", detail: "Стаж 11 лет. Умеет оперировать в полевых условиях.", utilityScore: 5 },
-        { categoryCode: "PROFESSION", title: "Инженер-энергетик", detail: "Стаж 8 лет. Разбирается в генераторах и проводке.", utilityScore: 5 },
-        { categoryCode: "PROFESSION", title: "Агроном-гидропонист", detail: "Стаж 6 лет. Вырастит еду даже без солнечного света.", utilityScore: 5 },
-        { categoryCode: "PROFESSION", title: "Вирусолог", detail: "Стаж 9 лет. Разрабатывал вакцины и знает микробиологию.", utilityScore: 5 },
-        { categoryCode: "PROFESSION", title: "Слесарь-механик", detail: "Стаж 14 лет. Починит любой насос и гермозатвор.", utilityScore: 4 },
-        { categoryCode: "PROFESSION", title: "Пожарный-спасатель", detail: "Стаж 7 лет. Физически вынослив, знает первую помощь.", utilityScore: 4 },
-        { categoryCode: "PROFESSION", title: "Кризисный психолог", detail: "Стаж 10 лет. Умеет гасить панику и конфликты.", utilityScore: 4 },
-        { categoryCode: "PROFESSION", title: "Химик-технолог", detail: "Стаж 5 лет. Может очистить воду и синтезировать антисептик.", utilityScore: 4 },
-        { categoryCode: "PROFESSION", title: "Программист-кибербезопасник", detail: "Стаж 6 лет. Работает с контроллерами и системами бункера.", utilityScore: 4 },
-        { categoryCode: "PROFESSION", title: "Шеф-повар столовой", detail: "Стаж 12 лет. Приготовит обед из минимума продуктов.", utilityScore: 3 },
-        { categoryCode: "PROFESSION", title: "Радиоинженер", detail: "Стаж 9 лет. Соберёт передатчик из подручных деталей.", utilityScore: 4 },
-        { categoryCode: "PROFESSION", title: "Строитель-бетонщик", detail: "Стаж 15 лет. Укрепит стены и устранит течи.", utilityScore: 4 },
-        { categoryCode: "PROFESSION", title: "Ветеринар", detail: "Стаж 4 года. Базовые хирургические навыки и работа с животными.", utilityScore: 3 },
-        { categoryCode: "PROFESSION", title: "Учитель истории", detail: "Стаж 13 лет. Эрудиция, педагогика и сохранение знаний.", utilityScore: 2 },
-        { categoryCode: "PROFESSION", title: "Юрист-медиатор", detail: "Стаж 8 лет. Помогает договариваться и строить правила.", utilityScore: 2 },
-        { categoryCode: "PROFESSION", title: "Фитнес-тренер", detail: "Стаж 5 лет. Отличная форма, но мало технических навыков.", utilityScore: 2 },
-        { categoryCode: "PROFESSION", title: "Бариста", detail: "Стаж 3 года. Поднимает моральный дух и варит идеальный кофе.", utilityScore: 1 },
-        { categoryCode: "PROFESSION", title: "Иллюзионист", detail: "Стаж 7 лет. Ловкость рук, развлечение и чтение эмоций.", utilityScore: 1 },
-        { categoryCode: "PROFESSION", title: "Блогер-миллионник", detail: "Стаж 4 года. Харизматичный лидер мнений без прикладной профессии.", utilityScore: 1 },
-        { categoryCode: "PROFESSION", title: "Геолог-разведчик", detail: "Стаж 10 лет. Найдёт подземные воды и безопасные породы.", utilityScore: 4 },
-        { categoryCode: "PROFESSION", title: "Фармацевт", detail: "Стаж 6 лет. Знает дозировки и совместимость любых лекарств.", utilityScore: 4 },
-        { categoryCode: "PROFESSION", title: "Электрик-высоковольтник", detail: "Стаж 11 лет. Спасёт любую сеть от короткого замыкания.", utilityScore: 5 },
-
-        // BIOLOGY (20)
-        { categoryCode: "BIOLOGY", title: "Мужчина, 28 лет", detail: "Высокая выносливость, группа крови I(-).", utilityScore: 4 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 25 лет", detail: "Отличный иммунитет, быстрая реакция.", utilityScore: 4 },
-        { categoryCode: "BIOLOGY", title: "Мужчина, 36 лет", detail: "Крепкое телосложение, без вредных привычек.", utilityScore: 4 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 31 год", detail: "Универсальный донор, высокий болевой порог.", utilityScore: 4 },
-        { categoryCode: "BIOLOGY", title: "Мужчина, 44 года", detail: "Опытный, хладнокровный, носит очки.", utilityScore: 3 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 39 лет", detail: "Спокойный темперамент, выносливая.", utilityScore: 3 },
-        { categoryCode: "BIOLOGY", title: "Мужчина, 21 год", detail: "Молодой и энергичный, но импульсивный.", utilityScore: 3 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 22 года", detail: "Лёгкая, гибкая, мало потребляет кислорода и еды.", utilityScore: 4 },
-        { categoryCode: "BIOLOGY", title: "Мужчина, 56 лет", detail: "Солидный жизненный опыт, но быстрая утомляемость.", utilityScore: 2 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 52 года", detail: "Мудрая и рассудительная, есть возрастная дальнозоркость.", utilityScore: 2 },
-        { categoryCode: "BIOLOGY", title: "Мужчина, 33 года", detail: "Левша, феноменальная память на цифры.", utilityScore: 3 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 29 лет", detail: "Профессионально плавает, большой объём лёгких.", utilityScore: 4 },
-        { categoryCode: "BIOLOGY", title: "Мужчина, 47 лет", detail: "Переболел редкой лихорадкой в детстве — стойкий иммунитет.", utilityScore: 4 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 35 лет", detail: "Бесплодна, зато невосприимчива к радиационному фону ниже нормы.", utilityScore: 2 },
-        { categoryCode: "BIOLOGY", title: "Мужчина, 24 года", detail: "Очень высокий (198 см), требует больше спального места.", utilityScore: 2 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 42 года", detail: "Идеальный слух, слышит малейшие утечки газа.", utilityScore: 3 },
-        { categoryCode: "BIOLOGY", title: "Мужчина, 63 года", detail: "Пожилой возраст, но невероятная стрессоустойчивость.", utilityScore: 1 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 19 лет", detail: "Самая молодая в группе, быстро адаптируется.", utilityScore: 3 },
-        { categoryCode: "BIOLOGY", title: "Мужчина, 30 лет", detail: "Атлетичное телосложение, ест двойную порцию.", utilityScore: 2 },
-        { categoryCode: "BIOLOGY", title: "Женщина, 27 лет", detail: "Ночное зрение выше среднего, чуткий сон.", utilityScore: 3 },
-
-        // HEALTH & PHOBIA (20)
-        { categoryCode: "HEALTH", title: "Абсолютно здоров", detail: "Без хронических заболеваний и выраженных фобий.", utilityScore: 5 },
-        { categoryCode: "HEALTH", title: "Лёгкая близорукость", detail: "Минус 2,5. Нужны очки, в остальном здоров.", utilityScore: 4 },
-        { categoryCode: "HEALTH", title: "Аллергия на пыльцу", detail: "В герметичном бункере никак не проявляется.", utilityScore: 4 },
-        { categoryCode: "HEALTH", title: "Клаустрофобия", detail: "Панические атаки в тесных замкнутых помещениях.", utilityScore: 1 },
-        { categoryCode: "HEALTH", title: "Астма средней тяжести", detail: "Требуется ингалятор при запылении воздуха.", utilityScore: 2 },
-        { categoryCode: "HEALTH", title: "Сахарный диабет I типа", detail: "Зависимость от регулярного инсулина.", utilityScore: 1 },
-        { categoryCode: "HEALTH", title: "Гемофобия", detail: "Теряет сознание при виде крови.", utilityScore: 2 },
-        { categoryCode: "HEALTH", title: "Бессонница", detail: "Спит по 3 часа в сутки — может нести ночные дежурства.", utilityScore: 3 },
-        { categoryCode: "HEALTH", title: "Никтофобия", detail: "Острый страх полной темноты при отключении света.", utilityScore: 2 },
-        { categoryCode: "HEALTH", title: "Хронический гастрит", detail: "Плохо переносит грубые сухие пайки.", utilityScore: 2 },
-        { categoryCode: "HEALTH", title: "Травма колена", detail: "Не может бегать и таскать тяжёлые грузы.", utilityScore: 2 },
-        { categoryCode: "HEALTH", title: "Арахнофобия", detail: "Боится насекомых и пауков — в бункере почти не критично.", utilityScore: 4 },
-        { categoryCode: "HEALTH", title: "Мигрени от шума", detail: "Теряет работоспособность рядом с работающим генератором.", utilityScore: 2 },
-        { categoryCode: "HEALTH", title: "Идеальное здоровье", detail: "Пройдена полная медкомиссия неделю назад.", utilityScore: 5 },
-        { categoryCode: "HEALTH", title: "Аритмия", detail: "Противопоказаны экстремальные физические нагрузки.", utilityScore: 2 },
-        { categoryCode: "HEALTH", title: "Мизофобия", detail: "Одержим чистотой, поддерживает идеальную стерильность.", utilityScore: 3 },
-        { categoryCode: "HEALTH", title: "Скрытая инфекция", detail: "Носитель вируса гриппа, может заразить соседей без лечения.", utilityScore: 1 },
-        { categoryCode: "HEALTH", title: "Тугоухость на левое ухо", detail: "Слышит на 60%, но читает по губам.", utilityScore: 3 },
-        { categoryCode: "HEALTH", title: "Непереносимость лактозы", detail: "Отказ от молочных продуктов, в остальном крепок.", utilityScore: 4 },
-        { categoryCode: "HEALTH", title: "Лунатизм", detail: "Иногда ходит во сне по отсекам бункера.", utilityScore: 2 },
-
-        // HOBBY (20)
-        { categoryCode: "HOBBY", title: "Радиолюбительство", detail: "Собирает приёмники и паяет платы с 12 лет.", utilityScore: 4 },
-        { categoryCode: "HOBBY", title: "Охота и выживание", detail: "Разделка, ориентирование, обращение с оружием.", utilityScore: 4 },
-        { categoryCode: "HOBBY", title: "Домашняя гидропоника", detail: "Выращивает зелень и овощи на подоконнике.", utilityScore: 4 },
-        { categoryCode: "HOBBY", title: "Столярное дело", detail: "Умеет работать с ручным инструментом и чинить мебель.", utilityScore: 3 },
-        { categoryCode: "HOBBY", title: "Курсы первой помощи", detail: "Волонтёр-спасатель по выходным.", utilityScore: 4 },
-        { categoryCode: "HOBBY", title: "Шахматы", detail: "Стратегическое мышление и досуг для всей группы.", utilityScore: 2 },
-        { categoryCode: "HOBBY", title: "Игра на гитаре", detail: "Снимает стресс и объединяет компанию по вечерам.", utilityScore: 3 },
-        { categoryCode: "HOBBY", title: "Кулинария и заготовки", detail: "Умеет консервировать, сушить и экономить продукты.", utilityScore: 4 },
-        { categoryCode: "HOBBY", title: "Альпинизм", detail: "Владеет узлами, страховкой и работой на высоте.", utilityScore: 3 },
-        { categoryCode: "HOBBY", title: "Автомеханика в гараже", detail: "Переберёт двигатель закрытыми глазами.", utilityScore: 4 },
-        { categoryCode: "HOBBY", title: "Настольные игры", detail: "Знает десятки игр, не даст сойти с ума от скуки.", utilityScore: 2 },
-        { categoryCode: "HOBBY", title: "Самогоноварение", detail: "Перегонит спирт для дезинфекции и технических нужд.", utilityScore: 3 },
-        { categoryCode: "HOBBY", title: "Йога и медитация", detail: "Обучает дыхательным практикам против паники.", utilityScore: 2 },
-        { categoryCode: "HOBBY", title: "Чтение детективов", detail: "Внимателен к деталям и противоречиям в словах людей.", utilityScore: 2 },
-        { categoryCode: "HOBBY", title: "Шитьё и ремонт одежды", detail: "Сошьёт фильтрующие маски и починит любую экипировку.", utilityScore: 3 },
-        { categoryCode: "HOBBY", title: "Бокс", detail: "Поможет навести порядок и защитить убежище.", utilityScore: 3 },
-        { categoryCode: "HOBBY", title: "Коллекционирование марок", detail: "Увлекательно, но малоприменимо при выживании.", utilityScore: 1 },
-        { categoryCode: "HOBBY", title: "Пчеловодство", detail: "Знает биологию и основы сельского хозяйства.", utilityScore: 2 },
-        { categoryCode: "HOBBY", title: "Фотография", detail: "Задокументирует историю нового мира.", utilityScore: 1 },
-        { categoryCode: "HOBBY", title: "Астрономия", detail: "Ориентируется по звёздам и предсказывает погоду.", utilityScore: 2 },
-
-        // LUGGAGE (20)
-        { categoryCode: "LUGGAGE", title: "Чемодан медикаментов", detail: "Антибиотики, жгуты, перевязка, обезболивающие.", utilityScore: 5 },
-        { categoryCode: "LUGGAGE", title: "Ящик слесарного инструмента", detail: "Ключи, отвёртки, паяльник, мультиметр.", utilityScore: 5 },
-        { categoryCode: "LUGGAGE", title: "Семянной фонд (50 культур)", detail: "Семена овощей, зелени и злаков в вакууме.", utilityScore: 5 },
-        { categoryCode: "LUGGAGE", title: "Портативный фильтр воды", detail: "Ресурс на 10 000 литров + сменные картриджи.", utilityScore: 5 },
-        { categoryCode: "LUGGAGE", title: "Дозиметр и противогазы (3 шт)", detail: "Запасные фильтры класса P3 для вылазок.", utilityScore: 4 },
-        { categoryCode: "LUGGAGE", title: "Рация дальнего действия", detail: "Две станции с ручным динамо-зарядником.", utilityScore: 4 },
-        { categoryCode: "LUGGAGE", title: "Энциклопедия выживания и медицины", detail: "Толстый бумажный справочник на все случаи.", utilityScore: 4 },
-        { categoryCode: "LUGGAGE", title: "Охотничье ружьё и 40 патронов", detail: "Защита бункера от мародёров снаружи.", utilityScore: 4 },
-        { categoryCode: "LUGGAGE", title: "Солнечная панель + пауэрбанк", detail: "Зарядка фонарей и мелкой электроники.", utilityScore: 4 },
-        { categoryCode: "LUGGAGE", title: "Коробка тушёнки (24 банки)", detail: "Дополнительный запас белковой пищи.", utilityScore: 3 },
-        { categoryCode: "LUGGAGE", title: "Акустическая гитара", detail: "Поддержит боевой дух в долгие вечера.", utilityScore: 2 },
-        { categoryCode: "LUGGAGE", title: "Кот в переноске", detail: "Ловит мышей и снимает стресс, но требует корма.", utilityScore: 2 },
-        { categoryCode: "LUGGAGE", title: "Бутылка элитного виски", detail: "Ценный обменный ресурс или антисептик.", utilityScore: 2 },
-        { categoryCode: "LUGGAGE", title: "Спальный мешок (-30°C)", detail: "Незаменим, если откажет отопление.", utilityScore: 3 },
-        { categoryCode: "LUGGAGE", title: "Сварочный инвертор (мини)", detail: "Компактный аппарат и пачка электродов.", utilityScore: 4 },
-        { categoryCode: "LUGGAGE", title: "Набор настольных игр и карты", detail: "Спасение от конфликтов и скуки.", utilityScore: 2 },
-        { categoryCode: "LUGGAGE", title: "Слиток золота 500 г", detail: "Дорогая вещь, совершенно бесполезная внутри бункера.", utilityScore: 1 },
-        { categoryCode: "LUGGAGE", title: "Газовая горелка + 6 баллонов", detail: "Резервный способ вскипятить воду без света.", utilityScore: 3 },
-        { categoryCode: "LUGGAGE", title: "Очки ночного видения", detail: "Помогут при разведке и аварийном отключении.", utilityScore: 3 },
-        { categoryCode: "LUGGAGE", title: "Плед и термос с чаем", detail: "Уютно, но скромно для конца света.", utilityScore: 1 },
-
-        // SPECIAL ACTION CARDS (16)
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Кадровая ротация",
-          detail: "Поменяйтесь картой «Профессия» с любым выбранным игроком.",
-          utilityScore: 2,
-          actionEffectCode: "SWAP_PROFESSION",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Чудесное исцеление",
-          detail: "Вылечите себя или любого игрока — его карта здоровья становится «Абсолютно здоров».",
-          utilityScore: 3,
-          actionEffectCode: "HEAL_PLAYER",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Принудительный медосмотр",
-          detail: "Заставьте любого игрока немедленно вскрыть карту «Здоровье и фобия».",
-          utilityScore: 2,
-          actionEffectCode: "FORCE_REVEAL_HEALTH",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Конфискация багажа",
-          detail: "Обменяйтесь картой «Багаж» с любым живым игроком.",
-          utilityScore: 2,
-          actionEffectCode: "SWAP_LUGGAGE",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Пересмотр угрозы",
-          detail: "Замените текущую глобальную катастрофу на другую случайную.",
-          utilityScore: 2,
-          actionEffectCode: "CHANGE_CATASTHE",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Обмен специальностями",
-          detail: "Поменяйтесь картой «Профессия» с другим участником по вашему выбору.",
-          utilityScore: 2,
-          actionEffectCode: "SWAP_PROFESSION",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Экстренная терапия",
-          detail: "Полностью снимите негативный диагноз с любого игрока.",
-          utilityScore: 3,
-          actionEffectCode: "HEAL_PLAYER",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Вскрытие медкарты",
-          detail: "Откройте карту здоровья выбранного игрока для всех.",
-          utilityScore: 2,
-          actionEffectCode: "FORCE_REVEAL_HEALTH",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Досмотр вещей",
-          detail: "Заберите чужой багаж, отдав свой взамен.",
-          utilityScore: 2,
-          actionEffectCode: "SWAP_LUGGAGE",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Сыворотка здоровья",
-          detail: "Исцелите себя или союзника от любой болезни и фобии.",
-          utilityScore: 3,
-          actionEffectCode: "HEAL_PLAYER",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Перевод по службе",
-          detail: "Обменяйтесь профессиями с любым игроком за столом.",
-          utilityScore: 2,
-          actionEffectCode: "SWAP_PROFESSION",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Секретный рентген",
-          detail: "Принудительно раскройте карту здоровья выбранного игрока.",
-          utilityScore: 2,
-          actionEffectCode: "FORCE_REVEAL_HEALTH",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Бартер на пороге",
-          detail: "Поменяйтесь багажом с выбранным игроком.",
-          utilityScore: 2,
-          actionEffectCode: "SWAP_LUGGAGE",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Реабилитация",
-          detail: "Снимите диагноз у любого игрока — он становится полностью здоров.",
-          utilityScore: 3,
-          actionEffectCode: "HEAL_PLAYER",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Новый прогноз",
-          detail: "Смените катастрофу на поверхности на новую случайную.",
-          utilityScore: 2,
-          actionEffectCode: "CHANGE_CATASTROPHE",
-        },
-        {
-          categoryCode: "SPECIAL_ACTION",
-          title: "Медосмотр без очереди",
-          detail: "Откройте карту «Здоровье и фобия» любого игрока.",
-          utilityScore: 2,
-          actionEffectCode: "FORCE_REVEAL_HEALTH",
-        },
-      ],
-    });
+  // 10. Bunker Cards (idempotent by categoryCode + title)
+  const existingCards = await prisma.bunkerCard.findMany({
+    select: { id: true, categoryCode: true, title: true },
+  });
+  const existingCardMap = new Map(
+    existingCards.map((c) => [`${c.categoryCode}::${c.title}`, c.id])
+  );
+  const allBunkerCards = [...BUNKER_CARDS_PART_1, ...BUNKER_CARDS_PART_2];
+  const cardsToCreate = allBunkerCards.filter(
+    (c) => !existingCardMap.has(`${c.categoryCode}::${c.title}`)
+  );
+  if (cardsToCreate.length > 0) {
+    await prisma.bunkerCard.createMany({ data: cardsToCreate });
   }
 
-  // Fix typo in one seeded actionEffectCode if needed
-  await prisma.bunkerCard.updateMany({
-    where: { actionEffectCode: "CHANGE_CATASTHE" },
-    data: { actionEffectCode: "CHANGE_CATASTROPHE" },
-  });
-
-  // 8. Mafia Roles
-  const mafiaRoles = [
-    {
-      code: "CIVILIAN",
-      title: "Мирный житель",
-      team: "TOWN",
-      description: "Днём вычисляет мафию по словам и поведению, ночью спит.",
-      nightOrder: 0,
-    },
-    {
-      code: "MAFIA",
-      title: "Мафия",
-      team: "MAFIA",
-      description: "Знает своих союзников. Каждую ночь вместе с кланом выбирает жертву.",
-      nightOrder: 1,
-    },
-    {
-      code: "DON",
-      title: "Дон мафии",
-      team: "MAFIA",
-      description: "Глава клана. Участвует в ночном выстреле и каждую ночь ищет Комиссара.",
-      nightOrder: 2,
-    },
-    {
-      code: "COMMISSIONER",
-      title: "Комиссар",
-      team: "TOWN",
-      description: "Каждую ночь проверяет одного игрока и узнаёт, относится ли он к мафии.",
-      nightOrder: 3,
-    },
-    {
-      code: "DOCTOR",
-      title: "Доктор",
-      team: "TOWN",
-      description: "Каждую ночь лечит одного игрока, спасая от гибели. Нельзя лечить одного и того же дважды подряд.",
-      nightOrder: 4,
-    },
-    {
-      code: "MANIAC",
-      title: "Маньяк",
-      team: "SOLO",
-      description: "Одиночка, играющий сам за себя. Каждую ночь выбирает собственную жертву.",
-      nightOrder: 5,
-    },
-  ];
-
-  for (const mr of mafiaRoles) {
+  // 11. Mafia Roles
+  for (const mr of MAFIA_ROLES_SEED) {
     await prisma.mafiaRole.upsert({
       where: { code: mr.code },
       update: mr,
@@ -531,76 +289,71 @@ async function main() {
     });
   }
 
-  // 9. Empire Themes
-  const existingThemes = await prisma.empireTheme.count();
-  if (existingThemes === 0) {
-    await prisma.empireTheme.createMany({
-      data: [
-        {
-          title: "Киногерои и персонажи сериалов",
-          description: "Любой узнаваемый герой фильма, мультфильма или сериала.",
-          exampleHint: "Например: Дарт Вейдер, Шрек, Тони Старк",
-        },
-        {
-          title: "Исторические личности",
-          description: "Правители, учёные, полководцы и знаменитые люди прошлого.",
-          exampleHint: "Например: Клеопатра, Никола Тесла, Наполеон",
-        },
-        {
-          title: "Мировые бренды",
-          description: "Известные компании, марки техники, одежды или еды.",
-          exampleHint: "Например: Nike, Nintendo, Ikea",
-        },
-        {
-          title: "Слова на букву «К»",
-          description: "Любое существительное в единственном числе на букву К.",
-          exampleHint: "Например: Космос, Капибара, Клавиатура",
-        },
-        {
-          title: "Музыканты и группы",
-          description: "Исполнители любого жанра и эпохи.",
-          exampleHint: "Например: Queen, Земфира, Daft Punk",
-        },
-        {
-          title: "Персонажи видеоигр",
-          description: "Культовые герои или злодеи из компьютерных и консольных игр.",
-          exampleHint: "Например: Геральт, Марио, Кратос",
-        },
-        {
-          title: "Города мира",
-          description: "Столицы и крупные города в любой точке планеты.",
-          exampleHint: "Например: Токио, Рейкьявик, Казань",
-        },
-        {
-          title: "Мифические существа",
-          description: "Персонажи легенд, фольклора и мифологии.",
-          exampleHint: "Например: Феникс, Кракен, Леший",
-        },
-        {
-          title: "Спортсмены",
-          description: "Легендарные чемпионы и действующие звёзды спорта.",
-          exampleHint: "Например: Месси, Хабиб, Серена Уильямс",
-        },
-        {
-          title: "Книжные герои",
-          description: "Персонажи классической или современной литературы.",
-          exampleHint: "Например: Шерлок Холмс, Воланд, Гэтсби",
-        },
-        {
-          title: "Еда и напитки",
-          description: "Блюда, десерты, фрукты или культовые напитки.",
-          exampleHint: "Например: Тирамису, Том-ям, Эспрессо",
-        },
-        {
-          title: "Свободная тема",
-          description: "Любое слово, персонаж или мем, который поймёт ваша компания.",
-          exampleHint: "Полная свобода фантазии",
-        },
-      ],
-    });
+  // 12. Empire Themes (idempotent by title)
+  const existingThemes = await prisma.empireTheme.findMany({ select: { id: true, title: true } });
+  const existingThemeMap = new Map(existingThemes.map((t) => [t.title, t.id]));
+  const themesToCreate = EMPIRE_THEMES_SEED.filter((t) => !existingThemeMap.has(t.title));
+  if (themesToCreate.length > 0) {
+    await prisma.empireTheme.createMany({ data: themesToCreate });
+  }
+  for (const t of EMPIRE_THEMES_SEED) {
+    const id = existingThemeMap.get(t.title);
+    if (id) {
+      await prisma.empireTheme.update({ where: { id }, data: { isAdult: t.isAdult } });
+    }
   }
 
-  console.log("Seed completed successfully.");
+  // Reload themes to link bot words
+  const allThemes = await prisma.empireTheme.findMany({ select: { id: true, title: true } });
+  const themeIdByTitle = new Map(allThemes.map((t) => [t.title, t.id]));
+
+  // 13. Empire Bot Words (idempotent by themeId + wordNormalized)
+  const existingBotWords = await prisma.empireBotWord.findMany({
+    select: { themeId: true, wordNormalized: true },
+  });
+  const existingBotKey = new Set(
+    existingBotWords.map((w) => `${w.themeId ?? "null"}::${w.wordNormalized}`)
+  );
+
+  const botWordsToCreate: {
+    themeId: number | null;
+    wordDisplay: string;
+    wordNormalized: string;
+    isAdult: boolean;
+  }[] = [];
+
+  for (const bw of EMPIRE_BOT_WORDS_SEED) {
+    const themeId = bw.themeTitle ? (themeIdByTitle.get(bw.themeTitle) ?? null) : null;
+    const wordNormalized = normalizeWord(bw.wordDisplay);
+    const key = `${themeId ?? "null"}::${wordNormalized}`;
+    if (!existingBotKey.has(key)) {
+      existingBotKey.add(key);
+      botWordsToCreate.push({
+        themeId,
+        wordDisplay: bw.wordDisplay,
+        wordNormalized,
+        isAdult: bw.isAdult,
+      });
+    }
+  }
+
+  if (botWordsToCreate.length > 0) {
+    await prisma.empireBotWord.createMany({ data: botWordsToCreate });
+  }
+
+  // Log final counts
+  const [catCount, facCount, evCount, cardCount, themeCount, botCount] = await Promise.all([
+    prisma.bunkerCatastrophe.count(),
+    prisma.bunkerFacility.count(),
+    prisma.bunkerEvent.count(),
+    prisma.bunkerCard.count(),
+    prisma.empireTheme.count(),
+    prisma.empireBotWord.count(),
+  ]);
+
+  console.log(
+    `Seed completed: ${catCount} catastrophes, ${facCount} bunkers, ${evCount} events, ${cardCount} bunker cards, ${themeCount} empire themes, ${botCount} empire bot words.`
+  );
 }
 
 main()

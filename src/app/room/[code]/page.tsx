@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowRight, WifiOff } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Smartphone, WifiOff } from "lucide-react";
 import { TopBar } from "@/components/TopBar";
 import { RulesModal } from "@/components/RulesModal";
 import { LobbyView } from "@/components/LobbyView";
@@ -31,6 +31,9 @@ export default function RoomPage() {
   const [joinNickname, setJoinNickname] = useState("");
   const [joining, setJoining] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [privacyHidden, setPrivacyHidden] = useState(false);
+  const [tvMode, setTvMode] = useState(false);
+  const [passShieldOpen, setPassShieldOpen] = useState(false);
 
   // Sync per-game semantic accent token on body
   useEffect(() => {
@@ -78,12 +81,31 @@ export default function RoomPage() {
     if (!res.ok && res.error) showToast(res.error);
   };
 
+  const handleAddLocalPlayer = async (nickname: string) => {
+    const res = await emitWithAck("room:add-local-player", { nickname });
+    if (!res.ok && res.error) showToast(res.error);
+  };
+
+  const handleRemoveLocalPlayer = async (playerId: string) => {
+    const res = await emitWithAck("room:remove-local-player", { playerId });
+    if (!res.ok && res.error) showToast(res.error);
+  };
+
+  const handleSwitchPassPlayer = async (playerId: string) => {
+    setPassShieldOpen(true);
+    const res = await emitWithAck("room:switch-pass-player", { playerId });
+    if (!res.ok && res.error) showToast(res.error);
+  };
+
   const handleStartGame = async () => {
     const res = await emitWithAck("room:start");
     if (!res.ok && res.error) showToast(res.error);
   };
 
   const handlePlayAgain = async () => {
+    setPrivacyHidden(false);
+    setTvMode(false);
+    setPassShieldOpen(false);
     const res = await emitWithAck("room:play-again");
     if (!res.ok && res.error) showToast(res.error);
   };
@@ -94,13 +116,23 @@ export default function RoomPage() {
   };
 
   const handleGameAction = async (payload: Record<string, unknown>) => {
-    const res = await emitWithAck("game:action", payload);
+    const res = await emitWithAck("game:action", {
+      ...payload,
+      ...(state?.room.playModeCode === "PASS_AND_PLAY"
+        ? { actAsPlayerId: state.actingPlayer.id }
+        : {}),
+    });
     if (!res.ok && res.error) {
       showToast(res.error);
     } else if (res.note) {
       showToast(res.note);
     }
   };
+
+  const isInPersonGame =
+    state?.room.statusCode === "IN_PROGRESS" && state.room.playModeCode === "IN_PERSON";
+  const isPassAndPlayGame =
+    state?.room.statusCode === "IN_PROGRESS" && state.room.playModeCode === "PASS_AND_PLAY";
 
   if (closedMessage) {
     return (
@@ -131,6 +163,12 @@ export default function RoomPage() {
         onOpenRules={() => setRulesOpen(true)}
         roomCode={code}
         isConnected={isConnected}
+        showPrivacyToggle={isInPersonGame}
+        privacyHidden={privacyHidden}
+        onTogglePrivacy={() => setPrivacyHidden((v) => !v)}
+        showTvToggle={isInPersonGame}
+        tvMode={tvMode}
+        onToggleTv={() => setTvMode((v) => !v)}
       />
 
       {!isConnected && state && (
@@ -148,7 +186,86 @@ export default function RoomPage() {
         </div>
       )}
 
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 py-5">
+      {/* Privacy Curtain for IN_PERSON */}
+      {privacyHidden && state && (
+        <div
+          className="fixed inset-0 z-40 bg-black/95 backdrop-blur-md flex items-center justify-center p-6"
+          onClick={() => setPrivacyHidden(false)}
+        >
+          <div className="pact-surface rounded-3xl p-8 max-w-sm w-full text-center space-y-4">
+            <EyeOff className="w-10 h-10 mx-auto" style={{ color: "var(--accent)" }} />
+            <h2 className="font-display text-xl font-bold">Экран скрыт от соседа</h2>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              Личные карты и роли надёжно спрятаны. Нажмите кнопку ниже, когда будете готовы посмотреть.
+            </p>
+            <button
+              type="button"
+              onClick={() => setPrivacyHidden(false)}
+              className="pact-btn-primary w-full py-3.5 rounded-2xl font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Eye className="w-4 h-4" />
+              <span>Вернуть экран</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pass & Play Handoff Shield */}
+      {passShieldOpen && state && (
+        <div className="fixed inset-0 z-40 bg-black/95 backdrop-blur-md flex items-center justify-center p-6">
+          <div className="pact-surface rounded-3xl p-8 max-w-sm w-full text-center space-y-5">
+            <Smartphone className="w-10 h-10 mx-auto" style={{ color: "var(--accent)" }} />
+            <div>
+              <div className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                Режим «Один телефон на всех»
+              </div>
+              <h2 className="font-display text-2xl font-extrabold mt-1">
+                Передайте телефон игроку {state.actingPlayer.nickname}
+              </h2>
+            </div>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              Убедитесь, что остальные игроки не смотрят в экран.
+            </p>
+            <button
+              type="button"
+              onClick={() => setPassShieldOpen(false)}
+              className="pact-btn-primary w-full py-4 rounded-2xl font-bold text-base cursor-pointer"
+            >
+              Я {state.actingPlayer.nickname} — открыть экран
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main className={`flex-1 w-full mx-auto px-4 py-5 ${tvMode ? "max-w-6xl" : "max-w-5xl"}`}>
+        {/* Pass & Play Player Switcher Bar */}
+        {isPassAndPlayGame && state && (
+          <div className="pact-surface rounded-2xl p-3 mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold">
+              <Smartphone className="w-4 h-4" style={{ color: "var(--accent)" }} />
+              <span>Сейчас за телефоном:</span>
+              <span style={{ color: "var(--accent)" }}>{state.actingPlayer.nickname}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {state.players.map((p) => {
+                const active = p.id === state.actingPlayer.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => handleSwitchPassPlayer(p.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                      active ? "pact-btn-primary" : "pact-well"
+                    }`}
+                  >
+                    {p.nickname}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {needsJoin ? (
           <div className="max-w-md mx-auto pact-surface rounded-3xl p-6 space-y-5 mt-6">
             <div>
@@ -197,12 +314,15 @@ export default function RoomPage() {
           <LobbyView
             state={state}
             onUpdateSettings={handleUpdateSettings}
+            onAddLocalPlayer={handleAddLocalPlayer}
+            onRemoveLocalPlayer={handleRemoveLocalPlayer}
             onStartGame={handleStartGame}
             onCloseRoom={handleCloseRoom}
           />
         ) : state.room.gameTypeCode === "BUNKER" ? (
           <BunkerGame
             state={state}
+            tvMode={tvMode}
             onAction={handleGameAction}
             onPlayAgain={handlePlayAgain}
             onCloseRoom={handleCloseRoom}
@@ -210,6 +330,7 @@ export default function RoomPage() {
         ) : state.room.gameTypeCode === "MAFIA" ? (
           <MafiaGame
             state={state}
+            tvMode={tvMode}
             onAction={handleGameAction}
             onPlayAgain={handlePlayAgain}
             onCloseRoom={handleCloseRoom}
@@ -217,6 +338,7 @@ export default function RoomPage() {
         ) : (
           <EmpireGame
             state={state}
+            tvMode={tvMode}
             onAction={handleGameAction}
             onPlayAgain={handlePlayAgain}
             onCloseRoom={handleCloseRoom}

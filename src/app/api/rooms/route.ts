@@ -32,12 +32,23 @@ export async function POST(req: Request) {
     const sessionToken = randomBytes(24).toString("hex");
     const avatarColor = AVATAR_PALETTE[Math.floor(Math.random() * AVATAR_PALETTE.length)];
 
+    const DEFAULT_SUB_MODE: Record<"BUNKER" | "MAFIA" | "EMPIRE", string> = {
+      BUNKER: "BUNKER_CLASSIC",
+      MAFIA: "MAFIA_AUTO_HOST",
+      EMPIRE: "EMPIRE_FLASH",
+    };
+
     const result = await prisma.$transaction(async (tx) => {
       const room = await tx.room.create({
         data: {
           code,
           gameTypeCode,
           statusCode: "LOBBY",
+          playModeCode: "IN_PERSON",
+          subModeCode: DEFAULT_SUB_MODE[gameTypeCode],
+          allowAdult: true,
+          botWordsCount: 0,
+          revealDurationSec: 7,
         },
       });
 

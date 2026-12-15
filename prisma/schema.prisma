@@ -12,16 +12,41 @@ datasource db {
 // ============================================================================
 
 model GameType {
-  code        String      @id @db.VarChar(24)
-  title       String      @db.VarChar(64)
-  description String      @db.Text
-  minPlayers  Int         @map("min_players")
-  maxPlayers  Int         @map("max_players")
-  accentKey   String      @map("accent_key") @db.VarChar(24)
+  code        String        @id @db.VarChar(24)
+  title       String        @db.VarChar(64)
+  description String        @db.Text
+  minPlayers  Int           @map("min_players")
+  maxPlayers  Int           @map("max_players")
+  accentKey   String        @map("accent_key") @db.VarChar(24)
   phases      GamePhase[]
+  subModes    GameSubMode[]
   rooms       Room[]
 
   @@map("game_types")
+}
+
+model PlayMode {
+  code        String @id @db.VarChar(24)
+  label       String @db.VarChar(64)
+  description String @db.Text
+  rooms       Room[]
+
+  @@map("play_modes")
+}
+
+model GameSubMode {
+  code         String   @id @db.VarChar(36)
+  gameTypeCode String   @map("game_type_code") @db.VarChar(24)
+  title        String   @db.VarChar(96)
+  howItPlays   String   @map("how_it_plays") @db.Text
+  phoneUsage   String   @map("phone_usage") @db.VarChar(128)
+  bestFor      String   @map("best_for") @db.VarChar(128)
+  sortOrder    Int      @default(0) @map("sort_order")
+  gameType     GameType @relation(fields: [gameTypeCode], references: [code])
+  rooms        Room[]
+
+  @@index([gameTypeCode, sortOrder])
+  @@map("game_sub_modes")
 }
 
 model RoomStatus {
@@ -50,8 +75,10 @@ model BunkerCatastrophe {
   description         String      @db.Text
   severity            Int
   survivalRequirement String      @map("survival_requirement") @db.Text
+  isAdult             Boolean     @default(false) @map("is_adult")
   gameStates          GameState[]
 
+  @@index([isAdult])
   @@map("bunker_catastrophes")
 }
 
@@ -62,9 +89,23 @@ model BunkerFacility {
   foodMonths         Int         @map("food_months")
   conditionNote      String      @map("condition_note") @db.Text
   problemDescription String      @map("problem_description") @db.Text
+  isAdult            Boolean     @default(false) @map("is_adult")
   gameStates         GameState[]
 
+  @@index([isAdult])
   @@map("bunker_facilities")
+}
+
+model BunkerEvent {
+  id          Int               @id @default(autoincrement())
+  title       String            @db.VarChar(96)
+  description String            @db.Text
+  impactNote  String            @map("impact_note") @db.Text
+  isAdult     Boolean           @default(false) @map("is_adult")
+  roomEvents  BunkerRoomEvent[]
+
+  @@index([isAdult])
+  @@map("bunker_events")
 }
 
 model BunkerCardCategory {
@@ -84,10 +125,11 @@ model BunkerCard {
   detail           String             @db.Text
   utilityScore     Int                @map("utility_score")
   actionEffectCode String?            @map("action_effect_code") @db.VarChar(36)
+  isAdult          Boolean            @default(false) @map("is_adult")
   category         BunkerCardCategory @relation(fields: [categoryCode], references: [code])
   playerCards      BunkerPlayerCard[]
 
-  @@index([categoryCode])
+  @@index([categoryCode, isAdult])
   @@map("bunker_cards")
 }
 
@@ -97,6 +139,7 @@ model MafiaRole {
   team        String            @db.VarChar(16)
   description String            @db.Text
   nightOrder  Int               @map("night_order")
+  isAdult     Boolean           @default(false) @map("is_adult")
   playerRoles MafiaPlayerRole[]
   roomConfigs RoomMafiaConfig[]
 
@@ -104,13 +147,30 @@ model MafiaRole {
 }
 
 model EmpireTheme {
-  id          Int         @id @default(autoincrement())
-  title       String      @db.VarChar(96)
-  description String      @db.Text
-  exampleHint String      @map("example_hint") @db.VarChar(128)
+  id          Int             @id @default(autoincrement())
+  title       String          @db.VarChar(96)
+  description String          @db.Text
+  exampleHint String          @map("example_hint") @db.VarChar(128)
+  isAdult     Boolean         @default(false) @map("is_adult")
   gameStates  GameState[]
+  botWords    EmpireBotWord[]
 
+  @@index([isAdult])
   @@map("empire_themes")
+}
+
+model EmpireBotWord {
+  id             Int          @id @default(autoincrement())
+  themeId        Int?         @map("theme_id")
+  wordDisplay    String       @map("word_display") @db.VarChar(80)
+  wordNormalized String       @map("word_normalized") @db.VarChar(80)
+  isAdult        Boolean      @default(false) @map("is_adult")
+  theme          EmpireTheme? @relation(fields: [themeId], references: [id], onDelete: SetNull)
+
+  @@unique([themeId, wordNormalized])
+  @@index([themeId, isAdult])
+  @@index([isAdult])
+  @@map("empire_bot_words")
 }
 
 // ============================================================================
@@ -122,6 +182,12 @@ model Room {
   code               String              @unique @db.VarChar(4)
   gameTypeCode       String              @map("game_type_code") @db.VarChar(24)
   statusCode         String              @default("LOBBY") @map("status_code") @db.VarChar(24)
+  playModeCode       String              @default("IN_PERSON") @map("play_mode") @db.VarChar(24)
+  subModeCode        String?             @map("sub_mode") @db.VarChar(36)
+  allowAdult         Boolean             @default(true) @map("allow_adult")
+  botWordsCount      Int                 @default(0) @map("bot_words_count")
+  revealDurationSec  Int                 @default(7) @map("reveal_duration_sec")
+  bunkerSlots        Int?                @map("bunker_slots")
   hostPlayerId       String?             @map("host_player_id") @db.Uuid
   roundTimerSec      Int                 @default(60) @map("round_timer_sec")
   createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -129,16 +195,20 @@ model Room {
   expiresAt          DateTime            @default(dbgenerated("NOW() + INTERVAL '24 hours'")) @map("expires_at") @db.Timestamptz(6)
   gameType           GameType            @relation(fields: [gameTypeCode], references: [code])
   status             RoomStatus          @relation(fields: [statusCode], references: [code])
+  playMode           PlayMode            @relation(fields: [playModeCode], references: [code])
+  subMode            GameSubMode?        @relation(fields: [subModeCode], references: [code])
   players            SessionPlayer[]
   gameState          GameState?
   mafiaConfigs       RoomMafiaConfig[]
   bunkerPlayerCards  BunkerPlayerCard[]
+  bunkerRoomEvents   BunkerRoomEvent[]
   mafiaPlayerRoles   MafiaPlayerRole[]
   mafiaNightActions  MafiaNightAction[]
   mafiaNominations   MafiaNomination[]
   votes              Vote[]
   empireSubmissions  EmpireSubmission[]
   empireAllegiances  EmpireAllegiance[]
+  empireRewatchVotes EmpireRewatchVote[]
 
   @@index([expiresAt])
   @@index([lastActivityAt])
@@ -147,30 +217,31 @@ model Room {
 }
 
 model SessionPlayer {
-  id                  String             @id @default(uuid()) @db.Uuid
-  roomId              String             @map("room_id") @db.Uuid
-  sessionToken        String             @unique @map("session_token") @db.VarChar(64)
-  nickname            String             @db.VarChar(32)
-  avatarColor         String             @map("avatar_color") @db.VarChar(16)
-  seatOrder           Int                @map("seat_order")
-  isHost              Boolean            @default(false) @map("is_host")
-  isAlive             Boolean            @default(true) @map("is_alive")
-  isConnected         Boolean            @default(true) @map("is_connected")
-  joinedAt            DateTime           @default(now()) @map("joined_at") @db.Timestamptz(6)
-  lastSeenAt          DateTime           @default(now()) @map("last_seen_at") @db.Timestamptz(6)
-  room                Room               @relation(fields: [roomId], references: [id], onDelete: Cascade)
-  activeInGameStates  GameState[]        @relation("ActivePlayer")
+  id                  String              @id @default(uuid()) @db.Uuid
+  roomId              String              @map("room_id") @db.Uuid
+  sessionToken        String              @unique @map("session_token") @db.VarChar(64)
+  nickname            String              @db.VarChar(32)
+  avatarColor         String              @map("avatar_color") @db.VarChar(16)
+  seatOrder           Int                 @map("seat_order")
+  isHost              Boolean             @default(false) @map("is_host")
+  isAlive             Boolean             @default(true) @map("is_alive")
+  isConnected         Boolean             @default(true) @map("is_connected")
+  joinedAt            DateTime            @default(now()) @map("joined_at") @db.Timestamptz(6)
+  lastSeenAt          DateTime            @default(now()) @map("last_seen_at") @db.Timestamptz(6)
+  room                Room                @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  activeInGameStates  GameState[]         @relation("ActivePlayer")
   bunkerCards         BunkerPlayerCard[]
   mafiaRole           MafiaPlayerRole?
-  mafiaActionsActor   MafiaNightAction[] @relation("NightActionActor")
-  mafiaActionsTarget  MafiaNightAction[] @relation("NightActionTarget")
-  mafiaNominationsBy  MafiaNomination[]  @relation("Nominator")
-  mafiaNominationsFor MafiaNomination[]  @relation("Nominee")
-  votesCast           Vote[]             @relation("Voter")
-  votesReceived       Vote[]             @relation("VoteTarget")
-  empireSubmission    EmpireSubmission?
-  empireAllegiance    EmpireAllegiance?  @relation("Vassal")
-  empireVassals       EmpireAllegiance[] @relation("Emperor")
+  mafiaActionsActor   MafiaNightAction[]  @relation("NightActionActor")
+  mafiaActionsTarget  MafiaNightAction[]  @relation("NightActionTarget")
+  mafiaNominationsBy  MafiaNomination[]   @relation("Nominator")
+  mafiaNominationsFor MafiaNomination[]   @relation("Nominee")
+  votesCast           Vote[]              @relation("Voter")
+  votesReceived       Vote[]              @relation("VoteTarget")
+  empireSubmissions   EmpireSubmission[]
+  empireAllegiance    EmpireAllegiance?   @relation("Vassal")
+  empireVassals       EmpireAllegiance[]  @relation("Emperor")
+  empireRewatchVotes  EmpireRewatchVote[]
 
   @@unique([roomId, nickname])
   @@index([roomId, seatOrder])
@@ -188,6 +259,9 @@ model GameState {
   bunkerSlotsTotal    Int?               @map("bunker_slots_total")
   empireThemeId       Int?               @map("empire_theme_id")
   empireCustomTheme   String?            @map("empire_custom_theme") @db.VarChar(120)
+  empireRewatchCount  Int                @default(0) @map("empire_rewatch_count")
+  empireRewatchActive Boolean            @default(false) @map("empire_rewatch_active")
+  empireFlashEndsAt   DateTime?          @map("empire_flash_ends_at") @db.Timestamptz(6)
   winnerSummary       String?            @map("winner_summary") @db.Text
   updatedAt           DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
   room                Room               @relation(fields: [roomId], references: [id], onDelete: Cascade)
@@ -198,6 +272,19 @@ model GameState {
   empireTheme         EmpireTheme?       @relation(fields: [empireThemeId], references: [id])
 
   @@map("game_states")
+}
+
+model BunkerRoomEvent {
+  id          String      @id @default(uuid()) @db.Uuid
+  roomId      String      @map("room_id") @db.Uuid
+  roundNumber Int         @map("round_number")
+  eventId     Int         @map("event_id")
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  room        Room        @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  event       BunkerEvent @relation(fields: [eventId], references: [id])
+
+  @@index([roomId, roundNumber])
+  @@map("bunker_room_events")
 }
 
 model RoomMafiaConfig {
@@ -290,19 +377,36 @@ model Vote {
 }
 
 model EmpireSubmission {
-  id             String        @id @default(uuid()) @db.Uuid
-  roomId         String        @map("room_id") @db.Uuid
-  playerId       String        @unique @map("player_id") @db.Uuid
-  wordDisplay    String        @map("word_display") @db.VarChar(80)
-  wordNormalized String        @map("word_normalized") @db.VarChar(80)
-  displayOrder   Int?          @map("display_order")
-  isGuessed      Boolean       @default(false) @map("is_guessed")
-  room           Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
-  player         SessionPlayer @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  id             String         @id @default(uuid()) @db.Uuid
+  roomId         String         @map("room_id") @db.Uuid
+  playerId       String?        @map("player_id") @db.Uuid
+  wordDisplay    String         @map("word_display") @db.VarChar(80)
+  wordNormalized String         @map("word_normalized") @db.VarChar(80)
+  displayOrder   Int?           @map("display_order")
+  isGuessed      Boolean        @default(false) @map("is_guessed")
+  isBot          Boolean        @default(false) @map("is_bot")
+  room           Room           @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  player         SessionPlayer? @relation(fields: [playerId], references: [id], onDelete: Cascade)
 
   @@unique([roomId, wordNormalized])
+  @@index([roomId, playerId])
   @@index([roomId, displayOrder])
   @@map("empire_submissions")
+}
+
+model EmpireRewatchVote {
+  id            String        @id @default(uuid()) @db.Uuid
+  roomId        String        @map("room_id") @db.Uuid
+  requestNumber Int           @map("request_number")
+  voterPlayerId String        @map("voter_player_id") @db.Uuid
+  voteYes       Boolean       @map("vote_yes")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  room          Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  voter         SessionPlayer @relation(fields: [voterPlayerId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, requestNumber, voterPlayerId])
+  @@index([roomId, requestNumber])
+  @@map("empire_rewatch_votes")
 }
 
 model EmpireAllegiance {

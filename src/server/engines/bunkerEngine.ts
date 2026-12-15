@@ -58,7 +58,52 @@ export function evaluateBunkerSurvival(
   return { survived, summary };
 }
 
+export async function triggerBunkerEvent(
+  roomId: string,
+  roundNumber: number,
+  allowAdult: boolean
+) {
+  const existingEvents = await prisma.bunkerRoomEvent.findMany({
+    where: { roomId },
+    select: { eventId: true },
+  });
+  const usedIds = new Set(existingEvents.map((e) => e.eventId));
+
+  const pool = await prisma.bunkerEvent.findMany({
+    where: allowAdult ? undefined : { isAdult: false },
+  });
+  const fresh = pool.filter((e) => !usedIds.has(e.id));
+  const candidates = fresh.length > 0 ? fresh : pool;
+  if (candidates.length === 0) return null;
+
+  const picked = candidates[Math.floor(Math.random() * candidates.length)];
+  return prisma.bunkerRoomEvent.create({
+    data: {
+      roomId,
+      roundNumber,
+      eventId: picked.id,
+    },
+    include: { event: true },
+  });
+}
+
+/**
+ * Pure helper to resolve the number of Bunker slots for a game.
+ */
+export function resolveBunkerSlots(
+  playerCount: number,
+  configuredSlots?: number | null
+): number {
+  if (configuredSlots && configuredSlots > 0) {
+    return Math.min(Math.max(1, configuredSlots), Math.max(1, playerCount - 1));
+  }
+  return Math.max(1, Math.floor(playerCount / 2));
+}
+
 export async function startBunkerGame(roomId: string, roundTimerSec: number) {
+  const room = await prisma.room.findUnique({ where: { id: roomId } });
+  if (!room) throw new Error("Комната не найдена.");
+
   const players = await prisma.sessionPlayer.findMany({
     where: { roomId },
     orderBy: { seatOrder: "asc" },
@@ -68,9 +113,10 @@ export async function startBunkerGame(roomId: string, roundTimerSec: number) {
     throw new Error("Для игры «Бункер» нужно минимум 4 игрока.");
   }
 
-  const catastrophes = await prisma.bunkerCatastrophe.findMany();
-  const facilities = await prisma.bunkerFacility.findMany();
-  const allCards = await prisma.bunkerCard.findMany();
+  const adultFilter = room.allowAdult ? undefined : { isAdult: false };
+  const catastrophes = await prisma.bunkerCatastrophe.findMany({ where: adultFilter });
+  const facilities = await prisma.bunkerFacility.findMany({ where: adultFilter });
+  const allCards = await prisma.bunkerCard.findMany({ where: adultFilter });
 
   if (catastrophes.length === 0 || facilities.length === 0 || allCards.length === 0) {
     throw new Error("Справочники «Бункера» не заполнены.");
@@ -78,10 +124,19 @@ export async function startBunkerGame(roomId: string, roundTimerSec: number) {
 
   const catastrophe = catastrophes[Math.floor(Math.random() * catastrophes.length)];
   const facility = facilities[Math.floor(Math.random() * facilities.length)];
-  const slotsTotal = Math.max(1, Math.floor(players.length / 2));
+  const slotsTotal = resolveBunkerSlots(players.length, room.bunkerSlots);
 
-  // Group cards by category and shuffle each pool so no card repeats in the room
-  const categories = ["PROFESSION", "BIOLOGY", "HEALTH", "HOBBY", "LUGGAGE", "SPECIAL_ACTION"];
+  // Deal all 8 categories so no card repeats in the room
+  const categories = [
+    "PROFESSION",
+    "BIOLOGY",
+    "HEALTH",
+    "PHOBIA",
+    "HOBBY",
+    "LUGGAGE",
+    "FACT",
+    "SPECIAL_ACTION",
+  ];
   const dealtRows: { roomId: string; playerId: string; cardId: number }[] = [];
 
   for (const cat of categories) {
@@ -100,6 +155,7 @@ export async function startBunkerGame(roomId: string, roundTimerSec: number) {
 
   await prisma.$transaction(async (tx) => {
     await tx.bunkerPlayerCard.deleteMany({ where: { roomId } });
+    await tx.bunkerRoomEvent.deleteMany({ where: { roomId } });
     await tx.vote.deleteMany({ where: { roomId } });
 
     await tx.sessionPlayer.updateMany({
@@ -138,6 +194,10 @@ export async function startBunkerGame(roomId: string, roundTimerSec: number) {
       },
     });
   });
+
+  if (room.subModeCode === "BUNKER_HARDCORE") {
+    await triggerBunkerEvent(roomId, 1, room.allowAdult);
+  }
 }
 
 export async function beginBunkerRevealPhase(roomId: string, roundTimerSec: number) {
@@ -259,13 +319,22 @@ export async function useBunkerSpecialCard(
   }
 
   const effect = pCard.card.actionEffectCode;
+  const room = await prisma.room.findUnique({ where: { id: roomId } });
+  const allowAdult = room?.allowAdult ?? true;
+
+  let shouldTriggerEventRound: number | null = null;
 
   await prisma.$transaction(async (tx) => {
-    if (effect === "SWAP_PROFESSION" || effect === "SWAP_LUGGAGE") {
+    if (effect === "SWAP_PROFESSION" || effect === "SWAP_LUGGAGE" || effect === "SWAP_HEALTH") {
       if (!targetPlayerId || targetPlayerId === playerId) {
         throw new Error("Выберите другого игрока для обмена.");
       }
-      const targetCat = effect === "SWAP_PROFESSION" ? "PROFESSION" : "LUGGAGE";
+      const targetCat =
+        effect === "SWAP_PROFESSION"
+          ? "PROFESSION"
+          : effect === "SWAP_LUGGAGE"
+            ? "LUGGAGE"
+            : "HEALTH";
       const myTargetCard = await tx.bunkerPlayerCard.findFirst({
         where: { roomId, playerId, card: { categoryCode: targetCat } },
       });
@@ -277,7 +346,7 @@ export async function useBunkerSpecialCard(
       }
       const myCardId = myTargetCard.cardId;
       const otherCardId = otherTargetCard.cardId;
-      // Swap cardId via temporary negative/update avoiding unique (roomId, cardId) collision
+      // Swap cardId avoiding unique (roomId, cardId) collision
       await tx.bunkerPlayerCard.delete({ where: { id: myTargetCard.id } });
       await tx.bunkerPlayerCard.update({
         where: { id: otherTargetCard.id },
@@ -301,7 +370,6 @@ export async function useBunkerSpecialCard(
         where: { roomId, playerId: target, card: { categoryCode: "HEALTH" } },
       });
       if (healthyCard && existingHealth) {
-        // Check if healthyCard is already in room; if so pick "Идеальное здоровье"
         const taken = await tx.bunkerPlayerCard.findFirst({
           where: { roomId, cardId: healthyCard.id },
         });
@@ -335,10 +403,32 @@ export async function useBunkerSpecialCard(
           data: { isRevealed: true },
         });
       }
+    } else if (effect === "FORCE_REVEAL_ANY") {
+      if (!targetPlayerId) {
+        throw new Error("Выберите игрока для вскрытия карты.");
+      }
+      const hiddenCards = await tx.bunkerPlayerCard.findMany({
+        where: {
+          roomId,
+          playerId: targetPlayerId,
+          isRevealed: false,
+          card: { categoryCode: { not: "SPECIAL_ACTION" } },
+        },
+      });
+      if (hiddenCards.length > 0) {
+        const picked = hiddenCards[Math.floor(Math.random() * hiddenCards.length)];
+        await tx.bunkerPlayerCard.update({
+          where: { id: picked.id },
+          data: { isRevealed: true },
+        });
+      }
     } else if (effect === "CHANGE_CATASTROPHE") {
       const gs = await tx.gameState.findUnique({ where: { roomId } });
       const allCats = await tx.bunkerCatastrophe.findMany({
-        where: gs?.bunkerCatastropheId ? { id: { not: gs.bunkerCatastropheId } } : undefined,
+        where: {
+          ...(gs?.bunkerCatastropheId ? { id: { not: gs.bunkerCatastropheId } } : {}),
+          ...(allowAdult ? {} : { isAdult: false }),
+        },
       });
       if (allCats.length > 0) {
         const nextCat = allCats[Math.floor(Math.random() * allCats.length)];
@@ -347,6 +437,9 @@ export async function useBunkerSpecialCard(
           data: { bunkerCatastropheId: nextCat.id },
         });
       }
+    } else if (effect === "TRIGGER_EVENT") {
+      const gs = await tx.gameState.findUnique({ where: { roomId } });
+      shouldTriggerEventRound = gs?.roundNumber ?? 1;
     }
 
     await tx.bunkerPlayerCard.update({
@@ -354,6 +447,10 @@ export async function useBunkerSpecialCard(
       data: { isUsed: true, isRevealed: true },
     });
   });
+
+  if (shouldTriggerEventRound !== null) {
+    await triggerBunkerEvent(roomId, shouldTriggerEventRound, allowAdult);
+  }
 }
 
 export async function castBunkerVote(
@@ -477,16 +574,22 @@ export async function castBunkerVote(
   }
 
   // Next round
+  const nextRound = gs.roundNumber + 1;
   await prisma.gameState.update({
     where: { roomId },
     data: {
       phaseCode: "BUNKER_REVEAL",
-      roundNumber: gs.roundNumber + 1,
+      roundNumber: nextRound,
       activePlayerId: remainingAlive[0].id,
       phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
       winnerSummary: `Изгнан: ${eliminated.nickname}`,
     },
   });
+
+  const room = await prisma.room.findUnique({ where: { id: roomId } });
+  if (room && room.subModeCode === "BUNKER_HARDCORE") {
+    await triggerBunkerEvent(roomId, nextRound, room.allowAdult);
+  }
 
   return { eliminatedNickname: eliminated.nickname, phaseChanged: true };
 }

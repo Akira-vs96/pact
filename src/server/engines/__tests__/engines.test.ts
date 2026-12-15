@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { evaluateBunkerSurvival, tallyBunkerVotes } from "../bunkerEngine";
+import { evaluateBunkerSurvival, resolveBunkerSlots, tallyBunkerVotes } from "../bunkerEngine";
 import {
   checkMafiaWinCondition,
   getDefaultMafiaConfig,
   resolveMafiaNightActions,
 } from "../mafiaEngine";
-import { absorbEmpireAllegiance } from "../empireEngine";
+import { absorbEmpireAllegiance, getEmpireWordsPerPlayer } from "../empireEngine";
 import { normalizeWord } from "../helpers";
 import { buildExpiredRoomsWhere } from "../../cleanup";
 
@@ -26,17 +26,23 @@ describe("Bunker Engine", () => {
       { voterPlayerId: "p2", targetPlayerId: "p1" },
       { voterPlayerId: "p3", targetPlayerId: "p4" },
     ]);
-    // p1, p2, p4 each have 1 vote -> tie
     expect(res.eliminatedPlayerId).toBeNull();
     expect(res.tiedCandidateIds).toHaveLength(3);
   });
 
   it("evaluates survival verdict against catastrophe severity", () => {
-    const pass = evaluateBunkerSurvival(55, 3, 16); // threshold 49
+    const pass = evaluateBunkerSurvival(55, 3, 16);
     expect(pass.survived).toBe(true);
 
     const fail = evaluateBunkerSurvival(35, 3, 16);
     expect(fail.survived).toBe(false);
+  });
+
+  it("resolves Bunker slots with default half, custom value, and player-count clamping", () => {
+    expect(resolveBunkerSlots(8, null)).toBe(4);
+    expect(resolveBunkerSlots(7, undefined)).toBe(3);
+    expect(resolveBunkerSlots(8, 2)).toBe(2);
+    expect(resolveBunkerSlots(4, 8)).toBe(3);
   });
 });
 
@@ -57,7 +63,7 @@ describe("Mafia Engine", () => {
     expect(res.checkNotes[0]?.note).toContain("МАФИИ");
   });
 
-  it("checks Town, Mafia, and Maniac win conditions", () => {
+  it("checks Town, Mafia, Lawyer, and Maniac win conditions", () => {
     expect(
       checkMafiaWinCondition([
         { id: "1", roleCode: "CIVILIAN" },
@@ -67,7 +73,7 @@ describe("Mafia Engine", () => {
 
     expect(
       checkMafiaWinCondition([
-        { id: "1", roleCode: "MAFIA" },
+        { id: "1", roleCode: "LAWYER" },
         { id: "2", roleCode: "CIVILIAN" },
       ]).winnerSummary
     ).toContain("Мафии");
@@ -84,6 +90,40 @@ describe("Mafia Engine", () => {
     const cfg = getDefaultMafiaConfig(8);
     expect(cfg.MAFIA + cfg.DON).toBe(3);
   });
+
+  it("handles 18+ roles: Courtesan block, Lawyer alibi, and Werewolf conversion", () => {
+    const res = resolveMafiaNightActions(
+      [
+        { actorPlayerId: "court1", targetPlayerId: "doc1", roleCode: "COURTESAN" },
+        { actorPlayerId: "doc1", targetPlayerId: "wolf1", roleCode: "DOCTOR" },
+        { actorPlayerId: "law1", targetPlayerId: "maf1", roleCode: "LAWYER" },
+        { actorPlayerId: "com1", targetPlayerId: "maf1", roleCode: "COMMISSIONER" },
+        { actorPlayerId: "maf1", targetPlayerId: "wolf1", roleCode: "MAFIA" },
+      ],
+      {
+        court1: "COURTESAN",
+        doc1: "DOCTOR",
+        law1: "LAWYER",
+        com1: "COMMISSIONER",
+        maf1: "MAFIA",
+        wolf1: "WEREWOLF",
+      },
+      {
+        court1: "Катя",
+        doc1: "Анна",
+        law1: "Олег",
+        com1: "Иван",
+        maf1: "Борис",
+        wolf1: "Дима",
+      }
+    );
+
+    expect(res.blockedPlayerIds).toContain("doc1");
+    expect(res.killedPlayerIds).toEqual([]);
+    expect(res.transformedPlayerIds).toEqual(["wolf1"]);
+    const comNote = res.checkNotes.find((n) => n.actorPlayerId === "com1");
+    expect(comNote?.note).toContain("не относится к мафии");
+  });
 });
 
 describe("Empire Engine", () => {
@@ -95,7 +135,7 @@ describe("Empire Engine", () => {
     const initial = {
       p1: "p1",
       p2: "p2",
-      p3: "p2", // p3 is already vassal of p2
+      p3: "p2",
       p4: "p4",
     };
     const next = absorbEmpireAllegiance(initial, "p1", "p3");
@@ -105,6 +145,12 @@ describe("Empire Engine", () => {
       p3: "p1",
       p4: "p4",
     });
+  });
+
+  it("always requires 1 word per player in Empire", () => {
+    expect(getEmpireWordsPerPlayer("EMPIRE_FLASH")).toBe(1);
+    expect(getEmpireWordsPerPlayer("EMPIRE_INTERACTIVE")).toBe(1);
+    expect(getEmpireWordsPerPlayer(null)).toBe(1);
   });
 });
 

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Sun, Moon, HelpCircle } from "lucide-react";
+import { Sun, Moon, HelpCircle, EyeOff, Eye, Tv } from "lucide-react";
 import { PactLogo } from "./PactLogo";
 import { useTheme } from "./ThemeProvider";
 
@@ -9,16 +9,32 @@ interface TopBarProps {
   onOpenRules: () => void;
   roomCode?: string;
   isConnected?: boolean;
+  showPrivacyToggle?: boolean;
+  privacyHidden?: boolean;
+  onTogglePrivacy?: () => void;
+  showTvToggle?: boolean;
+  tvMode?: boolean;
+  onToggleTv?: () => void;
 }
 
-export function TopBar({ onOpenRules, roomCode, isConnected }: TopBarProps) {
+export function TopBar({
+  onOpenRules,
+  roomCode,
+  isConnected,
+  showPrivacyToggle,
+  privacyHidden,
+  onTogglePrivacy,
+  showTvToggle,
+  tvMode,
+  onToggleTv,
+}: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
 
   return (
-    <header className="w-full max-w-5xl mx-auto px-4 pt-4 pb-2 flex items-center justify-between gap-3">
+    <header className="w-full max-w-5xl mx-auto px-4 pt-4 pb-2 flex flex-wrap items-center justify-between gap-2.5">
       <PactLogo />
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {roomCode && (
           <div className="pact-well px-3 py-1.5 rounded-xl flex items-center gap-2">
             <span
@@ -31,6 +47,36 @@ export function TopBar({ onOpenRules, roomCode, isConnected }: TopBarProps) {
               {roomCode}
             </span>
           </div>
+        )}
+
+        {showPrivacyToggle && onTogglePrivacy && (
+          <button
+            type="button"
+            onClick={onTogglePrivacy}
+            className={`px-3 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+              privacyHidden ? "pact-btn-primary" : "pact-well hover:opacity-85"
+            }`}
+            title="Скрыть личные карты от соседа"
+          >
+            {privacyHidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+            <span className="hidden sm:inline">
+              {privacyHidden ? "Показать экран" : "Скрыть карту"}
+            </span>
+          </button>
+        )}
+
+        {showTvToggle && onToggleTv && (
+          <button
+            type="button"
+            onClick={onToggleTv}
+            className={`px-3 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+              tvMode ? "pact-btn-primary" : "pact-well hover:opacity-85"
+            }`}
+            title="Режим Главного экрана для ТВ или ноутбука"
+          >
+            <Tv className="w-4 h-4" />
+            <span className="hidden sm:inline">Главный экран</span>
+          </button>
         )}
 
         <button

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { Server as SocketIOServer, Socket } from "socket.io";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -18,19 +19,34 @@ import {
   submitMafiaNightAction,
 } from "./engines/mafiaEngine";
 import {
-  beginEmpireGuessPhase,
+  advanceEmpireFromCountdown,
+  finishEmpireFlash,
+  finishEmpireLiveGame,
   guessEmpireWord,
+  requestEmpireRewatch,
   startEmpireGame,
   submitEmpireWord,
+  voteEmpireRewatch,
 } from "./engines/empireEngine";
+import { AVATAR_PALETTE } from "./engines/helpers";
 
 interface SocketMeta {
   roomId: string;
   roomCode: string;
   playerId: string;
+  passViewerId?: string;
 }
 
 const socketMetaMap = new Map<string, SocketMeta>();
+const roomTimers = new Map<string, NodeJS.Timeout>();
+
+function clearRoomTimer(roomId: string) {
+  const existing = roomTimers.get(roomId);
+  if (existing) {
+    clearTimeout(existing);
+    roomTimers.delete(roomId);
+  }
+}
 
 async function broadcastRoomState(io: SocketIOServer, roomId: string) {
   const sockets = await io.in(roomId).fetchSockets();
@@ -38,13 +54,58 @@ async function broadcastRoomState(io: SocketIOServer, roomId: string) {
     sockets.map(async (s) => {
       const meta = socketMetaMap.get(s.id);
       if (!meta || meta.roomId !== roomId) return;
-      const state = await buildPlayerRoomState(roomId, meta.playerId);
+      const state = await buildPlayerRoomState(roomId, meta.playerId, meta.passViewerId);
       if (state) {
         s.emit("room:state", state);
       }
     })
   );
 }
+
+function scheduleEmpireFlow(io: SocketIOServer, roomId: string) {
+  clearRoomTimer(roomId);
+  // 1. After 5s countdown -> start memorize flash
+  const t1 = setTimeout(async () => {
+    try {
+      const flashSec = await advanceEmpireFromCountdown(roomId);
+      await broadcastRoomState(io, roomId);
+      if (flashSec) {
+        // 2. After flashSec -> hide list and move to LIVE_PLAY or GUESS
+        const t2 = setTimeout(async () => {
+          try {
+            await finishEmpireFlash(roomId);
+            await broadcastRoomState(io, roomId);
+          } catch (err) {
+            console.error("[EmpireTimer] finishFlash error:", err);
+          }
+        }, flashSec * 1000);
+        roomTimers.set(roomId, t2);
+      }
+    } catch (err) {
+      console.error("[EmpireTimer] countdown error:", err);
+    }
+  }, 5000);
+  roomTimers.set(roomId, t1);
+}
+
+function scheduleEmpireRewatchHide(io: SocketIOServer, roomId: string) {
+  clearRoomTimer(roomId);
+  const t = setTimeout(async () => {
+    try {
+      await finishEmpireFlash(roomId);
+      await broadcastRoomState(io, roomId);
+    } catch (err) {
+      console.error("[EmpireTimer] rewatch hide error:", err);
+    }
+  }, 5000);
+  roomTimers.set(roomId, t);
+}
+
+const DEFAULT_SUB_MODE: Record<"BUNKER" | "MAFIA" | "EMPIRE", string> = {
+  BUNKER: "BUNKER_CLASSIC",
+  MAFIA: "MAFIA_AUTO_HOST",
+  EMPIRE: "EMPIRE_FLASH",
+};
 
 const joinSchema = z.object({
   code: z.string().trim().length(4),
@@ -53,6 +114,12 @@ const joinSchema = z.object({
 
 const settingsSchema = z.object({
   gameTypeCode: z.enum(["BUNKER", "MAFIA", "EMPIRE"]).optional(),
+  playModeCode: z.enum(["ONLINE", "IN_PERSON", "PASS_AND_PLAY"]).optional(),
+  subModeCode: z.string().max(36).nullable().optional(),
+  allowAdult: z.boolean().optional(),
+  botWordsCount: z.number().int().min(0).max(5).optional(),
+  revealDurationSec: z.number().int().min(5).max(10).optional(),
+  bunkerSlots: z.number().int().min(1).max(8).nullable().optional(),
   roundTimerSec: z.number().int().min(20).max(180).optional(),
   mafiaConfig: z.record(z.string(), z.number().int().min(0).max(6)).optional(),
   empireThemeId: z.number().int().nullable().optional(),
@@ -95,6 +162,7 @@ export function registerSocketHandlers(io: SocketIOServer) {
           roomId: player.roomId,
           roomCode: code,
           playerId: player.id,
+          passViewerId: player.id,
         });
         await socket.join(player.roomId);
 
@@ -123,13 +191,38 @@ export function registerSocketHandlers(io: SocketIOServer) {
           return;
         }
 
-        const { gameTypeCode, roundTimerSec, mafiaConfig, empireThemeId, empireCustomTheme } = parsed.data;
+        const {
+          gameTypeCode,
+          playModeCode,
+          subModeCode,
+          allowAdult,
+          botWordsCount,
+          revealDurationSec,
+          bunkerSlots,
+          roundTimerSec,
+          mafiaConfig,
+          empireThemeId,
+          empireCustomTheme,
+        } = parsed.data;
+
+        const resolvedSubMode =
+          subModeCode !== undefined
+            ? subModeCode
+            : gameTypeCode && gameTypeCode !== room.gameTypeCode
+              ? DEFAULT_SUB_MODE[gameTypeCode]
+              : undefined;
 
         await prisma.$transaction(async (tx) => {
           await tx.room.update({
             where: { id: meta.roomId },
             data: {
               ...(gameTypeCode ? { gameTypeCode } : {}),
+              ...(playModeCode ? { playModeCode } : {}),
+              ...(resolvedSubMode !== undefined ? { subModeCode: resolvedSubMode } : {}),
+              ...(allowAdult !== undefined ? { allowAdult } : {}),
+              ...(botWordsCount !== undefined ? { botWordsCount } : {}),
+              ...(revealDurationSec !== undefined ? { revealDurationSec } : {}),
+              ...(bunkerSlots !== undefined ? { bunkerSlots } : {}),
               ...(roundTimerSec ? { roundTimerSec } : {}),
               lastActivityAt: new Date(),
             },
@@ -159,6 +252,17 @@ export function registerSocketHandlers(io: SocketIOServer) {
                 empireCustomTheme: empireCustomTheme ?? null,
               },
             });
+          } else if (allowAdult === false) {
+            const currentGs = await tx.gameState.findUnique({
+              where: { roomId: meta.roomId },
+              include: { empireTheme: true },
+            });
+            if (currentGs?.empireTheme?.isAdult) {
+              await tx.gameState.update({
+                where: { roomId: meta.roomId },
+                data: { empireThemeId: null },
+              });
+            }
           }
         });
 
@@ -167,6 +271,121 @@ export function registerSocketHandlers(io: SocketIOServer) {
       } catch (err) {
         console.error("[Socket] update-settings error:", err);
         ack?.({ ok: false, error: "Не удалось сохранить настройки." });
+      }
+    });
+
+    socket.on("room:add-local-player", async (rawPayload, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      try {
+        const meta = socketMetaMap.get(socket.id);
+        if (!meta) return;
+
+        const room = await prisma.room.findUnique({
+          where: { id: meta.roomId },
+          include: { players: true },
+        });
+        if (!room || room.hostPlayerId !== meta.playerId || room.statusCode !== "LOBBY") {
+          ack?.({ ok: false, error: "Добавлять игроков может только хост в лобби." });
+          return;
+        }
+
+        const nickname = String((rawPayload as { nickname?: string })?.nickname ?? "").trim();
+        if (nickname.length < 2 || nickname.length > 24) {
+          ack?.({ ok: false, error: "Имя должно быть от 2 до 24 символов." });
+          return;
+        }
+        if (room.players.length >= 16) {
+          ack?.({ ok: false, error: "Максимум 16 игроков за столом." });
+          return;
+        }
+        if (room.players.some((p) => p.nickname.toLowerCase() === nickname.toLowerCase())) {
+          ack?.({ ok: false, error: "Игрок с таким именем уже есть за столом." });
+          return;
+        }
+
+        const maxSeat = Math.max(0, ...room.players.map((p) => p.seatOrder));
+        await prisma.sessionPlayer.create({
+          data: {
+            roomId: room.id,
+            sessionToken: randomBytes(24).toString("hex"),
+            nickname,
+            avatarColor: AVATAR_PALETTE[room.players.length % AVATAR_PALETTE.length],
+            seatOrder: maxSeat + 1,
+            isHost: false,
+            isAlive: true,
+            isConnected: true,
+          },
+        });
+
+        ack?.({ ok: true });
+        await broadcastRoomState(io, room.id);
+      } catch (err) {
+        console.error("[Socket] add-local-player error:", err);
+        ack?.({ ok: false, error: "Не удалось добавить игрока." });
+      }
+    });
+
+    socket.on("room:remove-local-player", async (rawPayload, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      try {
+        const meta = socketMetaMap.get(socket.id);
+        if (!meta) return;
+
+        const room = await prisma.room.findUnique({ where: { id: meta.roomId } });
+        if (!room || room.hostPlayerId !== meta.playerId || room.statusCode !== "LOBBY") {
+          ack?.({ ok: false, error: "Удалять игроков может только хост в лобби." });
+          return;
+        }
+
+        const targetId = String((rawPayload as { playerId?: string })?.playerId ?? "");
+        if (!targetId || targetId === meta.playerId) {
+          ack?.({ ok: false, error: "Нельзя удалить хоста." });
+          return;
+        }
+
+        await prisma.sessionPlayer.deleteMany({
+          where: { id: targetId, roomId: room.id, isHost: false },
+        });
+
+        if (meta.passViewerId === targetId) {
+          meta.passViewerId = meta.playerId;
+        }
+
+        ack?.({ ok: true });
+        await broadcastRoomState(io, room.id);
+      } catch (err) {
+        console.error("[Socket] remove-local-player error:", err);
+        ack?.({ ok: false, error: "Не удалось удалить игрока." });
+      }
+    });
+
+    socket.on("room:switch-pass-player", async (rawPayload, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      try {
+        const meta = socketMetaMap.get(socket.id);
+        if (!meta) return;
+
+        const room = await prisma.room.findUnique({ where: { id: meta.roomId } });
+        if (!room || room.hostPlayerId !== meta.playerId || room.playModeCode !== "PASS_AND_PLAY") {
+          ack?.({ ok: false, error: "Переключение доступно только хосту в режиме Pass & Play." });
+          return;
+        }
+
+        const targetId = String((rawPayload as { playerId?: string })?.playerId ?? "");
+        const target = await prisma.sessionPlayer.findFirst({
+          where: { id: targetId, roomId: room.id },
+        });
+        if (!target) {
+          ack?.({ ok: false, error: "Игрок не найден." });
+          return;
+        }
+
+        meta.passViewerId = target.id;
+        ack?.({ ok: true });
+        const state = await buildPlayerRoomState(room.id, meta.playerId, meta.passViewerId);
+        if (state) {
+          socket.emit("room:state", state);
+        }
+      } catch (err) {
+        console.error("[Socket] switch-pass-player error:", err);
+        ack?.({ ok: false, error: "Не удалось переключить игрока." });
       }
     });
 
@@ -180,6 +399,8 @@ export function registerSocketHandlers(io: SocketIOServer) {
           ack?.({ ok: false, error: "Запустить игру может только хост." });
           return;
         }
+
+        clearRoomTimer(room.id);
 
         if (room.gameTypeCode === "BUNKER") {
           await startBunkerGame(room.id, room.roundTimerSec);
@@ -208,14 +429,18 @@ export function registerSocketHandlers(io: SocketIOServer) {
           return;
         }
 
+        clearRoomTimer(room.id);
+
         await prisma.$transaction(async (tx) => {
           await tx.bunkerPlayerCard.deleteMany({ where: { roomId: room.id } });
+          await tx.bunkerRoomEvent.deleteMany({ where: { roomId: room.id } });
           await tx.mafiaPlayerRole.deleteMany({ where: { roomId: room.id } });
           await tx.mafiaNightAction.deleteMany({ where: { roomId: room.id } });
           await tx.mafiaNomination.deleteMany({ where: { roomId: room.id } });
           await tx.vote.deleteMany({ where: { roomId: room.id } });
           await tx.empireSubmission.deleteMany({ where: { roomId: room.id } });
           await tx.empireAllegiance.deleteMany({ where: { roomId: room.id } });
+          await tx.empireRewatchVote.deleteMany({ where: { roomId: room.id } });
           await tx.gameState.deleteMany({ where: { roomId: room.id } });
           await tx.sessionPlayer.updateMany({
             where: { roomId: room.id },
@@ -246,6 +471,7 @@ export function registerSocketHandlers(io: SocketIOServer) {
           return;
         }
 
+        clearRoomTimer(room.id);
         io.to(meta.roomId).emit("room:closed", {
           message: "Хост закрыл комнату. Все данные сессии удалены.",
         });
@@ -278,6 +504,17 @@ export function registerSocketHandlers(io: SocketIOServer) {
 
         const payload = (rawPayload ?? {}) as Record<string, unknown>;
         const action = String(payload.action ?? "");
+        const actorId =
+          room.playModeCode === "PASS_AND_PLAY" &&
+          room.hostPlayerId === meta.playerId &&
+          payload.actAsPlayerId
+            ? String(payload.actAsPlayerId)
+            : room.playModeCode === "PASS_AND_PLAY" &&
+                room.hostPlayerId === meta.playerId &&
+                meta.passViewerId
+              ? meta.passViewerId
+              : meta.playerId;
+
         let note: string | undefined;
 
         // BUNKER ACTIONS
@@ -287,21 +524,21 @@ export function registerSocketHandlers(io: SocketIOServer) {
         } else if (action === "bunker:reveal-card") {
           await revealBunkerCard(
             room.id,
-            meta.playerId,
+            actorId,
             String(payload.playerCardId ?? ""),
             room.roundTimerSec
           );
         } else if (action === "bunker:use-special") {
           await useBunkerSpecialCard(
             room.id,
-            meta.playerId,
+            actorId,
             String(payload.playerCardId ?? ""),
             payload.targetPlayerId ? String(payload.targetPlayerId) : undefined
           );
         } else if (action === "bunker:vote") {
           const res = await castBunkerVote(
             room.id,
-            meta.playerId,
+            actorId,
             String(payload.targetPlayerId ?? ""),
             room.roundTimerSec
           );
@@ -314,30 +551,46 @@ export function registerSocketHandlers(io: SocketIOServer) {
           if (room.hostPlayerId !== meta.playerId) throw new Error("Только хост может переключать фазу.");
           await advanceMafiaPhase(room.id, room.roundTimerSec);
         } else if (action === "mafia:nominate") {
-          await nominateMafiaPlayer(room.id, meta.playerId, String(payload.targetPlayerId ?? ""));
+          await nominateMafiaPlayer(room.id, actorId, String(payload.targetPlayerId ?? ""));
         } else if (action === "mafia:vote") {
-          await castMafiaVote(room.id, meta.playerId, String(payload.targetPlayerId ?? ""));
+          await castMafiaVote(room.id, actorId, String(payload.targetPlayerId ?? ""));
         } else if (action === "mafia:night-action") {
-          await submitMafiaNightAction(room.id, meta.playerId, String(payload.targetPlayerId ?? ""));
+          await submitMafiaNightAction(room.id, actorId, String(payload.targetPlayerId ?? ""));
         }
         // EMPIRE ACTIONS
         else if (action === "empire:submit") {
-          await submitEmpireWord(
+          const res = await submitEmpireWord(
             room.id,
-            meta.playerId,
-            String(payload.word ?? ""),
-            room.roundTimerSec
+            actorId,
+            String(payload.word ?? "")
           );
+          if (res.allSubmitted) {
+            scheduleEmpireFlow(io, room.id);
+          }
         } else if (action === "empire:begin-guess") {
-          await beginEmpireGuessPhase(room.id);
+          clearRoomTimer(room.id);
+          await finishEmpireFlash(room.id);
         } else if (action === "empire:guess") {
           const res = await guessEmpireWord(
             room.id,
-            meta.playerId,
+            actorId,
             String(payload.targetPlayerId ?? ""),
             String(payload.word ?? "")
           );
           note = res.message;
+        } else if (action === "empire:request-rewatch") {
+          await requestEmpireRewatch(room.id, actorId);
+          note = "Запущено голосование за повторный просмотр списка!";
+        } else if (action === "empire:vote-rewatch") {
+          const res = await voteEmpireRewatch(room.id, actorId, Boolean(payload.voteYes));
+          if (res.approved) {
+            scheduleEmpireRewatchHide(io, room.id);
+            note = "Список открыт на 5 секунд!";
+          }
+        } else if (action === "empire:finish-live") {
+          if (room.hostPlayerId !== meta.playerId) throw new Error("Завершить партию может только хост.");
+          clearRoomTimer(room.id);
+          await finishEmpireLiveGame(room.id);
         } else {
           throw new Error("Неизвестное игровое действие.");
         }
@@ -363,6 +616,8 @@ export function registerSocketHandlers(io: SocketIOServer) {
         const purged = await cleanupIfFinishedAndEmpty(meta.roomId);
         if (!purged) {
           await broadcastRoomState(io, meta.roomId);
+        } else {
+          clearRoomTimer(meta.roomId);
         }
       } catch (err) {
         console.error("[Socket] disconnect cleanup error:", err);

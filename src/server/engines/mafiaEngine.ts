@@ -1,6 +1,19 @@
 import { prisma } from "@/lib/prisma";
 import { shuffleArray } from "./helpers";
 
+export const NIGHT_ACTIVE_ROLES = [
+  "MAFIA",
+  "DON",
+  "COMMISSIONER",
+  "DOCTOR",
+  "MANIAC",
+  "COURTESAN",
+  "STRIPPER",
+  "LAWYER",
+];
+
+export const ADULT_MAFIA_ROLES = new Set(["COURTESAN", "STRIPPER", "LAWYER", "WEREWOLF"]);
+
 export interface NightActionInput {
   actorPlayerId: string;
   targetPlayerId: string;
@@ -10,6 +23,8 @@ export interface NightActionInput {
 export interface NightResolution {
   killedPlayerIds: string[];
   savedPlayerIds: string[];
+  transformedPlayerIds: string[];
+  blockedPlayerIds: string[];
   checkNotes: { actorPlayerId: string; note: string }[];
   morningSummary: string;
 }
@@ -19,15 +34,55 @@ export interface NightResolution {
  */
 export function getDefaultMafiaConfig(playerCount: number): Record<string, number> {
   if (playerCount <= 5) {
-    return { MAFIA: 1, DON: 0, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 0 };
+    return {
+      MAFIA: 1,
+      DON: 0,
+      COMMISSIONER: 1,
+      DOCTOR: 1,
+      MANIAC: 0,
+      COURTESAN: 0,
+      STRIPPER: 0,
+      LAWYER: 0,
+      WEREWOLF: 0,
+    };
   }
   if (playerCount <= 7) {
-    return { MAFIA: 1, DON: 1, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 0 };
+    return {
+      MAFIA: 1,
+      DON: 1,
+      COMMISSIONER: 1,
+      DOCTOR: 1,
+      MANIAC: 0,
+      COURTESAN: 0,
+      STRIPPER: 0,
+      LAWYER: 0,
+      WEREWOLF: 0,
+    };
   }
   if (playerCount <= 10) {
-    return { MAFIA: 2, DON: 1, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 0 };
+    return {
+      MAFIA: 2,
+      DON: 1,
+      COMMISSIONER: 1,
+      DOCTOR: 1,
+      MANIAC: 0,
+      COURTESAN: 0,
+      STRIPPER: 0,
+      LAWYER: 0,
+      WEREWOLF: 0,
+    };
   }
-  return { MAFIA: 2, DON: 1, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 1 };
+  return {
+    MAFIA: 2,
+    DON: 1,
+    COMMISSIONER: 1,
+    DOCTOR: 1,
+    MANIAC: 1,
+    COURTESAN: 0,
+    STRIPPER: 0,
+    LAWYER: 0,
+    WEREWOLF: 0,
+  };
 }
 
 /**
@@ -38,12 +93,38 @@ export function resolveMafiaNightActions(
   playerRoles: Record<string, string>,
   playerNicknames: Record<string, string>
 ): NightResolution {
+  const blockedSet = new Set<string>();
+  const checkNotes: { actorPlayerId: string; note: string }[] = [];
+
+  // 1. Blockers act first (COURTESAN, STRIPPER)
+  for (const act of actions) {
+    if (act.roleCode === "COURTESAN" || act.roleCode === "STRIPPER") {
+      blockedSet.add(act.targetPlayerId);
+      const targetAction = actions.find((a) => a.actorPlayerId === act.targetPlayerId);
+      if (targetAction) {
+        checkNotes.push({
+          actorPlayerId: act.targetPlayerId,
+          note: "Вас отвлекли этой ночью — ваше действие не сработало.",
+        });
+      }
+    }
+  }
+
+  // 2. Lawyer alibi (unless blocked)
+  const alibiSet = new Set<string>();
+  for (const act of actions) {
+    if (act.roleCode === "LAWYER" && !blockedSet.has(act.actorPlayerId)) {
+      alibiSet.add(act.targetPlayerId);
+    }
+  }
+
   const mafiaVotes: Record<string, number> = {};
   let maniacTarget: string | null = null;
   let doctorTarget: string | null = null;
-  const checkNotes: { actorPlayerId: string; note: string }[] = [];
 
   for (const act of actions) {
+    if (blockedSet.has(act.actorPlayerId)) continue;
+
     if (act.roleCode === "MAFIA" || act.roleCode === "DON") {
       mafiaVotes[act.targetPlayerId] = (mafiaVotes[act.targetPlayerId] ?? 0) + 1;
     } else if (act.roleCode === "MANIAC") {
@@ -52,7 +133,10 @@ export function resolveMafiaNightActions(
       doctorTarget = act.targetPlayerId;
     } else if (act.roleCode === "COMMISSIONER") {
       const targetRole = playerRoles[act.targetPlayerId];
-      const isMafia = targetRole === "MAFIA" || targetRole === "DON";
+      const hasAlibi = alibiSet.has(act.targetPlayerId);
+      const isMafia =
+        !hasAlibi &&
+        (targetRole === "MAFIA" || targetRole === "DON" || targetRole === "LAWYER");
       const nick = playerNicknames[act.targetPlayerId] ?? "Игрок";
       checkNotes.push({
         actorPlayerId: act.actorPlayerId,
@@ -63,10 +147,8 @@ export function resolveMafiaNightActions(
     }
   }
 
-  // Don also checks for Commissioner if DON submitted a check?
-  // Note: Don participates in Mafia kill; we also allow Don's night action to check if target is Commissioner
   for (const act of actions) {
-    if (act.roleCode === "DON") {
+    if (act.roleCode === "DON" && !blockedSet.has(act.actorPlayerId)) {
       const targetRole = playerRoles[act.targetPlayerId];
       const nick = playerNicknames[act.targetPlayerId] ?? "Игрок";
       checkNotes.push({
@@ -86,18 +168,34 @@ export function resolveMafiaNightActions(
     mafiaTarget = mafiaEntries[0][0];
   }
 
-  const attackTargets = new Set<string>();
-  if (mafiaTarget) attackTargets.add(mafiaTarget);
-  if (maniacTarget) attackTargets.add(maniacTarget);
-
   const killedPlayerIds: string[] = [];
   const savedPlayerIds: string[] = [];
+  const transformedPlayerIds: string[] = [];
 
-  for (const targetId of attackTargets) {
-    if (doctorTarget && doctorTarget === targetId) {
-      savedPlayerIds.push(targetId);
+  // Process Mafia attack (Werewolf transforms instead of dying)
+  if (mafiaTarget) {
+    const targetRole = playerRoles[mafiaTarget];
+    if (targetRole === "WEREWOLF") {
+      transformedPlayerIds.push(mafiaTarget);
+      checkNotes.push({
+        actorPlayerId: mafiaTarget,
+        note: "Мафия напала на вас — вы обратились и теперь играете за клан Мафии!",
+      });
+    } else if (doctorTarget && doctorTarget === mafiaTarget) {
+      savedPlayerIds.push(mafiaTarget);
     } else {
-      killedPlayerIds.push(targetId);
+      killedPlayerIds.push(mafiaTarget);
+    }
+  }
+
+  // Process Maniac attack
+  if (maniacTarget && !killedPlayerIds.includes(maniacTarget)) {
+    if (doctorTarget && doctorTarget === maniacTarget) {
+      if (!savedPlayerIds.includes(maniacTarget)) {
+        savedPlayerIds.push(maniacTarget);
+      }
+    } else {
+      killedPlayerIds.push(maniacTarget);
     }
   }
 
@@ -114,7 +212,14 @@ export function resolveMafiaNightActions(
     }
   }
 
-  return { killedPlayerIds, savedPlayerIds, checkNotes, morningSummary };
+  return {
+    killedPlayerIds,
+    savedPlayerIds,
+    transformedPlayerIds,
+    blockedPlayerIds: Array.from(blockedSet),
+    checkNotes,
+    morningSummary,
+  };
 }
 
 /**
@@ -124,7 +229,7 @@ export function checkMafiaWinCondition(
   alivePlayers: { id: string; roleCode: string }[]
 ): { finished: boolean; winnerSummary: string | null } {
   const mafiaAlive = alivePlayers.filter(
-    (p) => p.roleCode === "MAFIA" || p.roleCode === "DON"
+    (p) => p.roleCode === "MAFIA" || p.roleCode === "DON" || p.roleCode === "LAWYER"
   ).length;
   const maniacAlive = alivePlayers.filter((p) => p.roleCode === "MANIAC").length;
   const townAlive = alivePlayers.length - mafiaAlive - maniacAlive;
@@ -154,6 +259,9 @@ export function checkMafiaWinCondition(
 }
 
 export async function startMafiaGame(roomId: string) {
+  const room = await prisma.room.findUnique({ where: { id: roomId } });
+  if (!room) throw new Error("Комната не найдена.");
+
   const players = await prisma.sessionPlayer.findMany({
     where: { roomId },
     orderBy: { seatOrder: "asc" },
@@ -172,6 +280,7 @@ export async function startMafiaGame(roomId: string) {
   const rolePool: string[] = [];
   for (const [roleCode, count] of Object.entries(configMap)) {
     if (roleCode === "CIVILIAN") continue;
+    if (!room.allowAdult && ADULT_MAFIA_ROLES.has(roleCode)) continue;
     for (let i = 0; i < Math.max(0, count); i++) {
       rolePool.push(roleCode);
     }
@@ -428,8 +537,8 @@ export async function submitMafiaNightAction(
   }
 
   const roleCode = actor.mafiaRole.roleCode;
-  if (roleCode === "CIVILIAN") {
-    throw new Error("Мирные жители спят ночью.");
+  if (!NIGHT_ACTIVE_ROLES.includes(roleCode)) {
+    throw new Error("Ваша роль спит ночью.");
   }
 
   // Doctor cannot heal the same player two nights in a row
@@ -453,7 +562,11 @@ export async function submitMafiaNightAction(
       ? "HEAL"
       : roleCode === "COMMISSIONER"
         ? "CHECK"
-        : "KILL";
+        : roleCode === "COURTESAN" || roleCode === "STRIPPER"
+          ? "BLOCK"
+          : roleCode === "LAWYER"
+            ? "ALIBI"
+            : "KILL";
 
   await prisma.mafiaNightAction.upsert({
     where: {
@@ -478,7 +591,7 @@ export async function submitMafiaNightAction(
     where: {
       roomId,
       isAlive: true,
-      mafiaRole: { roleCode: { in: ["MAFIA", "DON", "COMMISSIONER", "DOCTOR", "MANIAC"] } },
+      mafiaRole: { roleCode: { in: NIGHT_ACTIVE_ROLES } },
     },
   });
 
@@ -522,7 +635,7 @@ export async function resolveMafiaNight(roomId: string) {
 
   await prisma.$transaction(async (tx) => {
     for (const note of res.checkNotes) {
-      await tx.mafiaNightAction.update({
+      await tx.mafiaNightAction.upsert({
         where: {
           roomId_roundNumber_actorPlayerId: {
             roomId,
@@ -530,7 +643,22 @@ export async function resolveMafiaNight(roomId: string) {
             actorPlayerId: note.actorPlayerId,
           },
         },
-        data: { resultNote: note.note },
+        update: { resultNote: note.note },
+        create: {
+          roomId,
+          roundNumber: gs.roundNumber,
+          actorPlayerId: note.actorPlayerId,
+          targetPlayerId: note.actorPlayerId,
+          actionType: "INFO",
+          resultNote: note.note,
+        },
+      });
+    }
+
+    if (res.transformedPlayerIds.length > 0) {
+      await tx.mafiaPlayerRole.updateMany({
+        where: { roomId, playerId: { in: res.transformedPlayerIds } },
+        data: { roleCode: "MAFIA" },
       });
     }
 

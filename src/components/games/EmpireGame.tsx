@@ -1,12 +1,28 @@
 "use client";
 
-import React, { useState } from "react";
-import { Crown, Send, Sparkles, ArrowRight, RotateCcw, Trash2, Check } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  Crown,
+  Send,
+  Sparkles,
+  ArrowRight,
+  RotateCcw,
+  Trash2,
+  Check,
+  Eye,
+  EyeOff,
+  ThumbsUp,
+  ThumbsDown,
+  Bot,
+  Flag,
+} from "lucide-react";
 import type { RoomStatePayload } from "@/lib/types";
 import { CountdownTimer } from "@/components/CountdownTimer";
+import { playCue } from "@/lib/voiceNarrator";
 
 interface EmpireGameProps {
   state: RoomStatePayload;
+  tvMode?: boolean;
   onAction: (payload: Record<string, unknown>) => Promise<void>;
   onPlayAgain: () => Promise<void>;
   onCloseRoom: () => Promise<void>;
@@ -14,23 +30,56 @@ interface EmpireGameProps {
 
 export function EmpireGame({
   state,
+  tvMode = false,
   onAction,
   onPlayAgain,
   onCloseRoom,
 }: EmpireGameProps) {
   const empire = state.empire;
   const gs = state.gameState;
+  const me = state.actingPlayer;
 
   const [wordInput, setWordInput] = useState("");
   const [targetId, setTargetId] = useState("");
   const [guessWord, setGuessWord] = useState("");
+  const [countdownNum, setCountdownNum] = useState<number>(5);
+  const [flashSecLeft, setFlashSecLeft] = useState<number>(0);
+
+  // Live 5-4-3-2-1 countdown during EMPIRE_COUNTDOWN
+  useEffect(() => {
+    if (gs?.phaseCode !== "EMPIRE_COUNTDOWN" || !gs.phaseEndsAt) return;
+    const update = () => {
+      const left = Math.max(1, Math.ceil((new Date(gs.phaseEndsAt!).getTime() - Date.now()) / 1000));
+      setCountdownNum(left);
+    };
+    update();
+    const id = setInterval(update, 250);
+    return () => clearInterval(id);
+  }, [gs?.phaseCode, gs?.phaseEndsAt]);
+
+  // Live flash countdown & sound cue
+  useEffect(() => {
+    if (!empire?.flashEndsAt) {
+      setFlashSecLeft(0);
+      return;
+    }
+    playCue("flash");
+    const update = () => {
+      const left = Math.max(0, Math.ceil((new Date(empire.flashEndsAt!).getTime() - Date.now()) / 1000));
+      setFlashSecLeft(left);
+    };
+    update();
+    const id = setInterval(update, 250);
+    return () => clearInterval(id);
+  }, [empire?.flashEndsAt]);
 
   if (!empire || !gs) return null;
 
   const isHost = state.me.isHost;
-  const myEmperorId = empire.allegiances[state.me.id] ?? state.me.id;
-  const isMyTurn = gs.activePlayerId === myEmperorId && gs.activePlayerId === state.me.id;
+  const myEmperorId = empire.allegiances[me.id] ?? me.id;
+  const isMyTurn = gs.activePlayerId === myEmperorId && gs.activePlayerId === me.id;
   const activeEmperor = state.players.find((p) => p.id === gs.activePlayerId);
+  const flashVisible = empire.memorizeList.length > 0 && flashSecLeft > 0;
 
   // Group players by their Emperor
   const empiresByEmperor: Record<string, typeof state.players> = {};
@@ -68,7 +117,15 @@ export function EmpireGame({
           </div>
           <div className="font-display text-base font-bold mt-0.5">{gs.phaseLabel}</div>
         </div>
-        <CountdownTimer endsAt={gs.phaseEndsAt} />
+        <div className="flex items-center gap-2">
+          {empire.botWordsCount > 0 && (
+            <span className="text-xs font-bold px-2.5 py-1 rounded-lg pact-well inline-flex items-center gap-1">
+              <Bot className="w-3.5 h-3.5" style={{ color: "var(--accent)" }} />
+              +{empire.botWordsCount} от сервера
+            </span>
+          )}
+          <CountdownTimer endsAt={gs.phaseEndsAt} />
+        </div>
       </div>
 
       {empire.lastEventNote && gs.phaseCode !== "EMPIRE_RESULT" && (
@@ -83,13 +140,15 @@ export function EmpireGame({
         </div>
       )}
 
-      {/* Phase 1: Submit Secret Word */}
+      {/* Phase 1: Submit Secret Word(s) */}
       {gs.phaseCode === "EMPIRE_SUBMIT" && (
         <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-lg font-bold">Загадайте слово или персонажа</h3>
+            <h3 className="font-display text-lg font-bold">
+              Загадайте слово или персонажа
+            </h3>
             <span className="text-xs font-bold pact-well px-2.5 py-1 rounded-lg">
-              Готовы: {empire.submittedCount}/{empire.totalPlayers}
+              Слов готово: {empire.submittedCount}/{empire.totalRequiredWords}
             </span>
           </div>
 
@@ -99,19 +158,26 @@ export function EmpireGame({
             </p>
           )}
 
-          {empire.hasSubmitted ? (
-            <div className="pact-well rounded-2xl p-4 flex items-center justify-between gap-3">
+          {!tvMode && empire.myWord && (
+            <div className="pact-well rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-xs" style={{ color: "var(--text-muted)" }}>
                   Ваше загаданное слово:
                 </div>
-                <div className="font-display text-lg font-bold" style={{ color: "var(--accent)" }}>
-                  {empire.myWord}
+                <div className="flex flex-wrap gap-2 mt-1.5">
+                  <span
+                    className="font-display text-base font-bold px-3 py-1 rounded-xl pact-surface"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    {empire.myWord}
+                  </span>
                 </div>
               </div>
-              <Check className="w-6 h-6 text-emerald-400" />
+              {empire.hasSubmitted && <Check className="w-6 h-6 text-emerald-400" />}
             </div>
-          ) : (
+          )}
+
+          {!tvMode && !empire.hasSubmitted && (
             <form onSubmit={handleSubmitWord} className="flex flex-col sm:flex-row gap-2.5">
               <input
                 type="text"
@@ -133,23 +199,44 @@ export function EmpireGame({
         </section>
       )}
 
-      {/* Phase 2: Memorize Word Wall */}
-      {gs.phaseCode === "EMPIRE_MEMORIZE" && (
-        <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+      {/* Phase 2a: 5-4-3-2-1 Countdown */}
+      {gs.phaseCode === "EMPIRE_COUNTDOWN" && (
+        <section className="pact-surface rounded-3xl p-8 sm:p-12 text-center space-y-4">
+          <div className="text-xs font-bold uppercase tracking-widest" style={{ color: "var(--accent)" }}>
+            Приготовьтесь запоминать
+          </div>
+          <div
+            className="font-display text-7xl sm:text-8xl font-extrabold tabular-nums"
+            style={{ color: "var(--accent)" }}
+          >
+            {countdownNum}
+          </div>
+          <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+            Список всех слов появится всего на {state.room.revealDurationSec} секунд и автоматически закроется!
+          </p>
+        </section>
+      )}
+
+      {/* Phase 2b / Rewatch Flash: Memorize Word Wall */}
+      {(gs.phaseCode === "EMPIRE_MEMORIZE" || (gs.phaseCode === "EMPIRE_LIVE_PLAY" && flashVisible)) && (
+        <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4 border-2" style={{ borderColor: "var(--accent)" }}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-display text-lg font-bold">Запоминайте список!</h3>
+              <h3 className="font-display text-lg font-bold flex items-center gap-2">
+                <Eye className="w-5 h-5" style={{ color: "var(--accent)" }} />
+                <span>Запоминайте список! ({flashSecLeft}с)</span>
+              </h3>
               <p className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>
-                Скоро список скроется, и начнётся захват империй.
+                Скоро список автоматически скроется со всех экранов.
               </p>
             </div>
-            {isHost && (
+            {isHost && gs.phaseCode === "EMPIRE_MEMORIZE" && (
               <button
                 type="button"
                 onClick={() => onAction({ action: "empire:begin-guess" })}
                 className="pact-btn-primary px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <span>К угадыванию</span>
+                <span>Скрыть сейчас</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             )}
@@ -159,7 +246,7 @@ export function EmpireGame({
             {empire.memorizeList.map((item) => (
               <div
                 key={item.displayOrder}
-                className="pact-well rounded-2xl p-3.5 text-center font-bold text-sm"
+                className="pact-well rounded-2xl p-3.5 text-center font-bold text-sm sm:text-base"
               >
                 {item.wordDisplay}
               </div>
@@ -168,19 +255,95 @@ export function EmpireGame({
         </section>
       )}
 
-      {/* Phase 3: Guess & Conquer */}
+      {/* Phase 3a: Live Play (Flash Memory Mode - No Phones Needed!) */}
+      {gs.phaseCode === "EMPIRE_LIVE_PLAY" && !flashVisible && (
+        <section className="pact-surface rounded-3xl p-6 sm:p-8 text-center space-y-5">
+          <EyeOff className="w-10 h-10 mx-auto opacity-75" style={{ color: "var(--accent)" }} />
+          <div className="space-y-1.5">
+            <h3 className="font-display text-xl sm:text-2xl font-extrabold">
+              Список скрыт — играйте вживую!
+            </h3>
+            <p className="text-sm max-w-md mx-auto" style={{ color: "var(--text-muted)" }}>
+              Отложите телефоны, спрашивайте друг друга и захватывайте вассалов устно.
+              {empire.botWordsCount > 0 && ` В списке спрятаны ${empire.botWordsCount} слов(а)-приманки от сервера!`}
+            </p>
+          </div>
+
+          {/* Rewatch Majority Vote */}
+          {empire.rewatchActive ? (
+            <div className="pact-well rounded-2xl p-5 max-w-md mx-auto space-y-3">
+              <div className="font-display text-sm font-bold">
+                Голосование за повторный показ (5 сек)
+              </div>
+              <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                За: {empire.rewatchYesCount} • Против: {empire.rewatchNoCount} (нужно большинство из {empire.totalPlayers})
+              </div>
+              {!tvMode && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onAction({ action: "empire:vote-rewatch", voteYes: true })}
+                    className={`py-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      empire.myRewatchVote === true ? "pact-btn-primary" : "pact-surface"
+                    }`}
+                  >
+                    <ThumbsUp className="w-4 h-4" />
+                    <span>За показ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAction({ action: "empire:vote-rewatch", voteYes: false })}
+                    className={`py-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      empire.myRewatchVote === false ? "bg-rose-500 text-white" : "pact-surface"
+                    }`}
+                  >
+                    <ThumbsDown className="w-4 h-4" />
+                    <span>Против</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-wrap justify-center gap-3">
+              {!tvMode && (
+                <button
+                  type="button"
+                  onClick={() => onAction({ action: "empire:request-rewatch" })}
+                  className="pact-well px-5 py-3.5 rounded-2xl text-sm font-bold inline-flex items-center gap-2 hover:opacity-85 cursor-pointer"
+                >
+                  <Eye className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                  <span>Запросить повторный просмотр списка</span>
+                </button>
+              )}
+
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() => onAction({ action: "empire:finish-live" })}
+                  className="pact-btn-primary px-5 py-3.5 rounded-2xl text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Flag className="w-4 h-4" />
+                  <span>Завершить и показать ответы</span>
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Phase 3b: Guess & Conquer (Interactive / Multi-Spy) */}
       {gs.phaseCode === "EMPIRE_GUESS" && (
         <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4">
           <div className="flex items-center gap-2.5">
             <Crown className="w-5 h-5" style={{ color: "var(--accent)" }} />
             <h3 className="font-display text-base sm:text-lg font-bold">
-              {isMyTurn
+              {!tvMode && isMyTurn
                 ? "Ваш ход! Выберите цель и угадайте её слово"
                 : `Ходит Император: ${activeEmperor?.nickname ?? "..."}`}
             </h3>
           </div>
 
-          {isMyTurn ? (
+          {!tvMode && isMyTurn ? (
             <form onSubmit={handleGuess} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold mb-2">
@@ -242,7 +405,7 @@ export function EmpireGame({
             </form>
           ) : (
             <div className="pact-well rounded-2xl p-4 text-sm" style={{ color: "var(--text-muted)" }}>
-              {myEmperorId === gs.activePlayerId
+              {!tvMode && myEmperorId === gs.activePlayerId
                 ? `Вы вассал Императора ${activeEmperor?.nickname}. Подсказывайте ему!`
                 : "Ожидайте хода активного Императора."}
             </div>
@@ -252,14 +415,38 @@ export function EmpireGame({
 
       {/* Finale */}
       {gs.phaseCode === "EMPIRE_RESULT" && (
-        <section className="pact-surface rounded-3xl p-6 text-center space-y-4">
+        <section className="pact-surface rounded-3xl p-6 text-center space-y-5">
           <Crown className="w-10 h-10 mx-auto" style={{ color: "var(--accent)" }} />
           <h2 className="font-display text-2xl font-extrabold" style={{ color: "var(--accent)" }}>
-            Империя объединена!
+            Итоги Империи
           </h2>
           <p className="text-base leading-relaxed max-w-xl mx-auto">
             {gs.winnerSummary}
           </p>
+
+          {empire.memorizeList.length > 0 && (
+            <div className="text-left space-y-2 pt-2">
+              <div className="text-xs font-bold uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>
+                Все слова партии
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {empire.memorizeList.map((item) => (
+                  <div
+                    key={item.displayOrder}
+                    className="pact-well rounded-xl p-3 flex items-center justify-between gap-2 text-xs font-bold"
+                  >
+                    <span className="truncate">{item.wordDisplay}</span>
+                    {item.isBot && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] shrink-0">
+                        Фальш-слово от сервера
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {isHost && (
             <div className="flex flex-wrap justify-center gap-3 pt-2">
               <button
@@ -283,41 +470,48 @@ export function EmpireGame({
         </section>
       )}
 
-      {/* Empire Allegiance Map */}
-      <section className="pact-surface rounded-3xl p-5 space-y-3">
-        <h3 className="font-display text-base font-bold">Карта Империй</h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {Object.entries(empiresByEmperor).map(([empId, members]) => {
-            const emperor = state.players.find((p) => p.id === empId);
-            const vassals = members.filter((m) => m.id !== empId);
-            return (
-              <div key={empId} className="pact-well rounded-2xl p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-bold text-sm">
-                    <Crown className="w-4 h-4" style={{ color: "var(--accent)" }} />
-                    <span>{emperor?.nickname ?? "Император"}</span>
+      {/* Empire Allegiance Tree (shown in Interactive / Multi-Spy / Result) */}
+      {(gs.phaseCode === "EMPIRE_GUESS" || gs.phaseCode === "EMPIRE_RESULT") && (
+        <section className="pact-surface rounded-3xl p-5 space-y-3">
+          <h3 className="font-display text-base font-bold">Дерево Империй</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {Object.entries(empiresByEmperor).map(([empId, members]) => {
+              const emperor = state.players.find((p) => p.id === empId);
+              const vassals = members.filter((m) => m.id !== empId);
+              return (
+                <div key={empId} className="pact-well rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-bold text-sm">
+                      <Crown className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                      <span>{emperor?.nickname ?? "Император"}</span>
+                    </div>
+                    <span className="text-xs font-bold px-2 py-0.5 rounded-lg pact-surface">
+                      Сила: {members.length}
+                    </span>
                   </div>
-                  <span className="text-xs font-bold opacity-75">
-                    Сила: {members.length}
-                  </span>
+                  {vassals.length > 0 ? (
+                    <div className="pl-3 border-l-2 space-y-1.5" style={{ borderColor: "var(--accent)" }}>
+                      {vassals.map((v) => (
+                        <div
+                          key={v.id}
+                          className="pact-surface px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 mr-1.5"
+                        >
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: v.avatarColor }} />
+                          <span>Вассал: {v.nickname}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                      Пока без вассалов
+                    </div>
+                  )}
                 </div>
-                {vassals.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {vassals.map((v) => (
-                      <span
-                        key={v.id}
-                        className="pact-surface px-2.5 py-1 rounded-lg text-xs font-medium"
-                      >
-                        {v.nickname}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </section>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

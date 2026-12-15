@@ -12,12 +12,22 @@ import {
   Sliders,
   Trash2,
   Users,
+  Globe,
+  Armchair,
+  Smartphone,
+  Flame,
+  Plus,
+  X,
+  Bot,
+  Timer,
 } from "lucide-react";
-import type { GameTypeCode, RoomStatePayload } from "@/lib/types";
+import type { GameTypeCode, PlayModeCode, RoomStatePayload } from "@/lib/types";
 
 interface LobbyViewProps {
   state: RoomStatePayload;
   onUpdateSettings: (payload: Record<string, unknown>) => Promise<void>;
+  onAddLocalPlayer: (nickname: string) => Promise<void>;
+  onRemoveLocalPlayer: (playerId: string) => Promise<void>;
   onStartGame: () => Promise<void>;
   onCloseRoom: () => Promise<void>;
 }
@@ -28,27 +38,55 @@ const MIN_PLAYERS: Record<GameTypeCode, number> = {
   EMPIRE: 3,
 };
 
-const MAFIA_ROLE_LABELS: Record<string, string> = {
-  MAFIA: "Мафия",
-  DON: "Дон мафии",
-  COMMISSIONER: "Комиссар",
-  DOCTOR: "Доктор",
-  MANIAC: "Маньяк",
-};
+const PLAY_MODES: {
+  code: PlayModeCode;
+  title: string;
+  desc: string;
+  icon: React.ReactNode;
+}[] = [
+  {
+    code: "ONLINE",
+    title: "Онлайн",
+    desc: "Созвон в Discord / Zoom, у каждого свой экран.",
+    icon: <Globe className="w-5 h-5" />,
+  },
+  {
+    code: "IN_PERSON",
+    title: "За одним столом",
+    desc: "Живая встреча: шторка приватности + ТВ-экран.",
+    icon: <Armchair className="w-5 h-5" />,
+  },
+  {
+    code: "PASS_AND_PLAY",
+    title: "Один телефон на всех",
+    desc: "Pass & Play: передаём устройство по кругу с защитной заглушкой.",
+    icon: <Smartphone className="w-5 h-5" />,
+  },
+];
 
 export function LobbyView({
   state,
   onUpdateSettings,
+  onAddLocalPlayer,
+  onRemoveLocalPlayer,
   onStartGame,
   onCloseRoom,
 }: LobbyViewProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [localName, setLocalName] = useState("");
+  const [addingLocal, setAddingLocal] = useState(false);
 
   const isHost = state.me.isHost;
   const minPlayers = MIN_PLAYERS[state.room.gameTypeCode];
   const canStart = state.players.length >= minPlayers;
+  const currentSubModes = state.subModes.filter(
+    (sm) => sm.gameTypeCode === state.room.gameTypeCode
+  );
+  const configurableMafiaRoles = state.mafiaRolesCatalog.filter(
+    (r) => r.code !== "CIVILIAN" && (state.room.allowAdult || !r.isAdult)
+  );
 
   useEffect(() => {
     const url = `${window.location.origin}/room/${state.room.code}`;
@@ -78,6 +116,18 @@ export function LobbyView({
       await onStartGame();
     } finally {
       setStarting(false);
+    }
+  };
+
+  const handleAddLocal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (localName.trim().length < 2) return;
+    setAddingLocal(true);
+    try {
+      await onAddLocalPlayer(localName.trim());
+      setLocalName("");
+    } finally {
+      setAddingLocal(false);
     }
   };
 
@@ -139,8 +189,8 @@ export function LobbyView({
       </div>
 
       {/* Players Roster */}
-      <section className="pact-surface rounded-3xl p-5 sm:p-6">
-        <div className="flex items-center justify-between gap-2 mb-4">
+      <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Users className="w-5 h-5" style={{ color: "var(--accent)" }} />
             <h2 className="font-display text-base sm:text-lg font-bold">
@@ -180,9 +230,41 @@ export function LobbyView({
                   <span>{p.isHost ? "Хост" : p.isConnected ? "В сети" : "Офлайн"}</span>
                 </div>
               </div>
+              {isHost && !p.isHost && state.room.playModeCode === "PASS_AND_PLAY" && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveLocalPlayer(p.id)}
+                  className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                  title="Удалить игрока"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           ))}
         </div>
+
+        {/* Pass & Play Local Player Adder */}
+        {isHost && state.room.playModeCode === "PASS_AND_PLAY" && (
+          <form onSubmit={handleAddLocal} className="flex flex-col sm:flex-row gap-2 pt-1">
+            <input
+              type="text"
+              maxLength={24}
+              value={localName}
+              onChange={(e) => setLocalName(e.target.value)}
+              placeholder="Добавить игрока на это устройство (имя)..."
+              className="pact-well flex-1 px-4 py-2.5 rounded-xl text-sm focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={addingLocal || localName.trim().length < 2}
+              className="pact-btn-primary px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Добавить игрока</span>
+            </button>
+          </form>
+        )}
       </section>
 
       {/* Host Settings */}
@@ -194,146 +276,388 @@ export function LobbyView({
           </h2>
         </div>
 
-        {/* Game Selector */}
-        <div className="grid grid-cols-3 gap-2.5">
-          {(
-            [
-              { code: "BUNKER", label: "Бункер", icon: <ShieldAlert className="w-5 h-5" /> },
-              { code: "MAFIA", label: "Мафия", icon: <Moon className="w-5 h-5" /> },
-              { code: "EMPIRE", label: "Империя", icon: <Crown className="w-5 h-5" /> },
-            ] as const
-          ).map((g) => {
-            const active = state.room.gameTypeCode === g.code;
-            return (
-              <button
-                key={g.code}
-                type="button"
-                disabled={!isHost}
-                onClick={() => onUpdateSettings({ gameTypeCode: g.code })}
-                className={`p-3.5 rounded-2xl border flex flex-col items-center gap-1.5 text-sm font-bold transition ${
-                  active ? "pact-btn-primary border-transparent" : "pact-well"
-                } ${isHost ? "cursor-pointer" : "opacity-80 cursor-default"}`}
-              >
-                {g.icon}
-                <span>{g.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Timer Config */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pact-well rounded-2xl p-4">
-          <div>
-            <div className="text-sm font-bold">Таймер раунда / обсуждения</div>
-            <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-              Время на выступление или запоминание списка
-            </div>
+        {/* 1. Meeting Format (Play Mode) */}
+        <div className="space-y-2.5">
+          <div className="text-xs font-bold uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>
+            1. Формат встречи
           </div>
-          <div className="flex items-center gap-2">
-            {[30, 45, 60, 90].map((sec) => (
-              <button
-                key={sec}
-                type="button"
-                disabled={!isHost}
-                onClick={() => onUpdateSettings({ roundTimerSec: sec })}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                  state.room.roundTimerSec === sec ? "pact-btn-primary" : "pact-surface"
-                } ${isHost ? "cursor-pointer" : "cursor-default"}`}
-              >
-                {sec}с
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Mafia Role Config */}
-        {state.room.gameTypeCode === "MAFIA" && (
-          <div className="pact-well rounded-2xl p-4 space-y-3">
-            <div className="text-sm font-bold">Состав ролей в Мафии</div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {Object.entries(MAFIA_ROLE_LABELS).map(([roleCode, label]) => {
-                const count = state.mafiaConfig[roleCode] ?? 0;
-                return (
-                  <div
-                    key={roleCode}
-                    className="pact-surface rounded-xl p-3 flex items-center justify-between gap-2"
-                  >
-                    <span className="text-xs font-semibold">{label}</span>
-                    <div className="flex items-center gap-1.5">
-                      {isHost && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateSettings({
-                              mafiaConfig: {
-                                ...state.mafiaConfig,
-                                [roleCode]: Math.max(0, count - 1),
-                              },
-                            })
-                          }
-                          className="pact-well w-6 h-6 rounded-lg text-xs font-bold cursor-pointer"
-                        >
-                          -
-                        </button>
-                      )}
-                      <span className="text-sm font-display font-bold w-4 text-center">
-                        {count}
-                      </span>
-                      {isHost && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateSettings({
-                              mafiaConfig: {
-                                ...state.mafiaConfig,
-                                [roleCode]: Math.min(4, count + 1),
-                              },
-                            })
-                          }
-                          className="pact-well w-6 h-6 rounded-lg text-xs font-bold cursor-pointer"
-                        >
-                          +
-                        </button>
-                      )}
-                    </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {PLAY_MODES.map((pm) => {
+              const active = state.room.playModeCode === pm.code;
+              return (
+                <button
+                  key={pm.code}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => onUpdateSettings({ playModeCode: pm.code })}
+                  className={`p-3.5 rounded-2xl border text-left transition flex flex-col gap-1.5 ${
+                    active ? "pact-btn-primary border-transparent" : "pact-well"
+                  } ${isHost ? "cursor-pointer" : "opacity-80 cursor-default"}`}
+                >
+                  <div className="flex items-center gap-2 font-bold text-sm">
+                    {pm.icon}
+                    <span>{pm.title}</span>
                   </div>
+                  <p className={`text-xs leading-snug ${active ? "opacity-90" : ""}`} style={!active ? { color: "var(--text-muted)" } : undefined}>
+                    {pm.desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2. Game Selector */}
+        <div className="space-y-2.5">
+          <div className="text-xs font-bold uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>
+            2. Игра
+          </div>
+          <div className="grid grid-cols-3 gap-2.5">
+            {(
+              [
+                { code: "BUNKER", label: "Бункер", icon: <ShieldAlert className="w-5 h-5" /> },
+                { code: "MAFIA", label: "Мафия", icon: <Moon className="w-5 h-5" /> },
+                { code: "EMPIRE", label: "Империя", icon: <Crown className="w-5 h-5" /> },
+              ] as const
+            ).map((g) => {
+              const active = state.room.gameTypeCode === g.code;
+              return (
+                <button
+                  key={g.code}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => onUpdateSettings({ gameTypeCode: g.code })}
+                  className={`p-3.5 rounded-2xl border flex flex-col items-center gap-1.5 text-sm font-bold transition ${
+                    active ? "pact-btn-primary border-transparent" : "pact-well"
+                  } ${isHost ? "cursor-pointer" : "opacity-80 cursor-default"}`}
+                >
+                  {g.icon}
+                  <span>{g.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 3. Sub-mode Cards */}
+        {currentSubModes.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="text-xs font-bold uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>
+              3. Вариант правил
+            </div>
+            <div className={`grid grid-cols-1 ${currentSubModes.length === 3 ? "md:grid-cols-3" : "md:grid-cols-2"} gap-3`}>
+              {currentSubModes.map((sm) => {
+                const active = state.room.subModeCode === sm.code;
+                return (
+                  <button
+                    key={sm.code}
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => onUpdateSettings({ subModeCode: sm.code })}
+                    className={`rounded-2xl p-4 border text-left transition flex flex-col justify-between gap-2.5 ${
+                      active ? "ring-2 pact-surface" : "pact-well"
+                    } ${isHost ? "cursor-pointer" : "opacity-85 cursor-default"}`}
+                    style={
+                      active
+                        ? { borderColor: "var(--accent)", backgroundColor: "var(--accent-soft)" }
+                        : undefined
+                    }
+                  >
+                    <div className="font-display text-sm font-bold">{sm.title}</div>
+                    <div className="space-y-1.5 text-xs leading-relaxed">
+                      <div>
+                        <span className="font-bold" style={{ color: "var(--accent)" }}>Как играется: </span>
+                        <span>{sm.howItPlays}</span>
+                      </div>
+                      <div>
+                        <span className="font-bold" style={{ color: "var(--text-muted)" }}>Телефон в процессе: </span>
+                        <span style={{ color: "var(--text-muted)" }}>{sm.phoneUsage}</span>
+                      </div>
+                      <div>
+                        <span className="font-bold" style={{ color: "var(--text-muted)" }}>Для какой компании: </span>
+                        <span style={{ color: "var(--text-muted)" }}>{sm.bestFor}</span>
+                      </div>
+                    </div>
+                  </button>
                 );
               })}
             </div>
           </div>
         )}
 
-        {/* Empire Theme Config */}
-        {state.room.gameTypeCode === "EMPIRE" && isHost && (
-          <div className="pact-well rounded-2xl p-4 space-y-3">
-            <div className="text-sm font-bold">Тема для загадывания</div>
-            <select
-              value={state.empireThemeId ?? ""}
-              onChange={(e) =>
-                onUpdateSettings({
-                  empireThemeId: e.target.value ? Number(e.target.value) : null,
-                  empireCustomTheme: null,
-                })
-              }
-              className="pact-surface w-full px-3.5 py-2.5 rounded-xl text-sm font-medium focus:outline-none"
-            >
-              {state.empireThemes.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.title}
-                </option>
+        {/* 4. 18+ Toggle */}
+        <div className="pact-well rounded-2xl p-4 flex items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 text-sm font-bold">
+              <Flame className="w-4 h-4 text-rose-400" />
+              <span>Контент 18+</span>
+              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300">
+                {state.room.allowAdult ? "ВКЛ" : "ВЫКЛ"}
+              </span>
+            </div>
+            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+              Пикантные карты и события Бункера, взрослые роли Мафии и острые темы Империи.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={!isHost}
+            onClick={() => onUpdateSettings({ allowAdult: !state.room.allowAdult })}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 transition ${
+              state.room.allowAdult ? "pact-btn-primary" : "pact-surface"
+            } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+          >
+            {state.room.allowAdult ? "Включено" : "Выключено"}
+          </button>
+        </div>
+
+        {/* Empire Specific Settings */}
+        {state.room.gameTypeCode === "EMPIRE" && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* Bot Decoy Words */}
+              <div className="pact-well rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold">
+                    <Bot className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                    <span>Фальш-слова от сервера</span>
+                  </div>
+                  <span className="font-display text-sm font-extrabold" style={{ color: "var(--accent)" }}>
+                    {state.room.botWordsCount === 0 ? "0" : `+${state.room.botWordsCount}`}
+                  </span>
+                </div>
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Сервер тайно подмешает случайные слова-обманки из БД по выбранной теме и фильтру 18+.
+                </p>
+                <div className="grid grid-cols-6 gap-1.5">
+                  {[0, 1, 2, 3, 4, 5].map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => onUpdateSettings({ botWordsCount: cnt })}
+                      className={`py-2 rounded-xl text-xs font-bold transition ${
+                        state.room.botWordsCount === cnt ? "pact-btn-primary" : "pact-surface"
+                      } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                    >
+                      {cnt === 0 ? "0" : `+${cnt}`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Flash Duration 5 / 7 / 10 */}
+              <div className="pact-well rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold">
+                    <Timer className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                    <span>Длительность вспышки списка</span>
+                  </div>
+                  <span className="font-display text-sm font-extrabold" style={{ color: "var(--accent)" }}>
+                    {state.room.revealDurationSec} сек
+                  </span>
+                </div>
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                  На сколько секунд перемешанный список откроется перед автоматическим скрытием.
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {[5, 7, 10].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => onUpdateSettings({ revealDurationSec: sec })}
+                      className={`py-2 rounded-xl text-xs font-bold transition ${
+                        state.room.revealDurationSec === sec ? "pact-btn-primary" : "pact-surface"
+                      } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                    >
+                      {sec} сек
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {isHost && (
+              <div className="pact-well rounded-2xl p-4 space-y-2.5">
+                <div className="text-sm font-bold">Тема для загадывания</div>
+                <select
+                  value={state.empireThemeId ?? ""}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      empireThemeId: e.target.value ? Number(e.target.value) : null,
+                      empireCustomTheme: null,
+                    })
+                  }
+                  className="pact-surface w-full px-3.5 py-2.5 rounded-xl text-sm font-medium focus:outline-none"
+                >
+                  {state.empireThemes.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="Или введите свою тему (необязательно)"
+                  value={state.empireCustomTheme ?? ""}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      empireCustomTheme: e.target.value || null,
+                    })
+                  }
+                  className="pact-surface w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Bunker Slots Config */}
+        {state.room.gameTypeCode === "BUNKER" && (
+          <div className="pact-well rounded-2xl p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold">Число мест в бункере</div>
+                <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                  По умолчанию ровно половина от игроков (сейчас:{" "}
+                  {state.room.bunkerSlots
+                    ? Math.min(state.room.bunkerSlots, Math.max(1, state.players.length - 1))
+                    : Math.max(1, Math.floor(state.players.length / 2))}{" "}
+                  мест)
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => onUpdateSettings({ bunkerSlots: null })}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                    state.room.bunkerSlots === null ? "pact-btn-primary" : "pact-surface"
+                  } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                >
+                  Авто (½)
+                </button>
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((slots) => (
+                  <button
+                    key={slots}
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => onUpdateSettings({ bunkerSlots: slots })}
+                    className={`w-8 py-1.5 rounded-xl text-xs font-bold transition ${
+                      state.room.bunkerSlots === slots ? "pact-btn-primary" : "pact-surface"
+                    } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                  >
+                    {slots}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Timer Config (for Bunker / Mafia) */}
+        {state.room.gameTypeCode !== "EMPIRE" && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pact-well rounded-2xl p-4">
+            <div>
+              <div className="text-sm font-bold">Таймер раунда / обсуждения</div>
+              <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                Время на выступление или дневное обсуждение
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {[30, 45, 60, 90].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  disabled={!isHost}
+                  onClick={() => onUpdateSettings({ roundTimerSec: sec })}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                    state.room.roundTimerSec === sec ? "pact-btn-primary" : "pact-surface"
+                  } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                >
+                  {sec}с
+                </button>
               ))}
-            </select>
-            <input
-              type="text"
-              placeholder="Или введите свою тему (необязательно)"
-              value={state.empireCustomTheme ?? ""}
-              onChange={(e) =>
-                onUpdateSettings({
-                  empireCustomTheme: e.target.value || null,
-                })
-              }
-              className="pact-surface w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none"
-            />
+            </div>
+          </div>
+        )}
+
+        {/* Mafia Role Config (including 18+ roles with rules) */}
+        {state.room.gameTypeCode === "MAFIA" && (
+          <div className="pact-well rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-bold">Состав ролей в Мафии</div>
+              {!state.room.allowAdult && (
+                <span className="text-[11px] font-semibold text-amber-400">
+                  Включите 18+, чтобы открыть роли: Куртизанка, Стриптизёрша, Адвокат мафии, Оборотень
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {configurableMafiaRoles.map((role) => {
+                const count = state.mafiaConfig[role.code] ?? 0;
+                return (
+                  <div
+                    key={role.code}
+                    className="pact-surface rounded-xl p-3 flex flex-col justify-between gap-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5 text-xs font-bold">
+                          <span>{role.title}</span>
+                          {role.isAdult && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
+                              18+
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] mt-1 leading-snug" style={{ color: "var(--text-muted)" }}>
+                          {role.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isHost && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({
+                                mafiaConfig: {
+                                  ...state.mafiaConfig,
+                                  [role.code]: Math.max(0, count - 1),
+                                },
+                              })
+                            }
+                            className="pact-well w-6 h-6 rounded-lg text-xs font-bold cursor-pointer"
+                          >
+                            -
+                          </button>
+                        )}
+                        <span className="text-sm font-display font-bold w-4 text-center">
+                          {count}
+                        </span>
+                        {isHost && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({
+                                mafiaConfig: {
+                                  ...state.mafiaConfig,
+                                  [role.code]: Math.min(4, count + 1),
+                                },
+                              })
+                            }
+                            className="pact-well w-6 h-6 rounded-lg text-xs font-bold cursor-pointer"
+                          >
+                            +
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 

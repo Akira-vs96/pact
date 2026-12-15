@@ -1,5 +1,13 @@
 export type GameTypeCode = "BUNKER" | "MAFIA" | "EMPIRE";
 export type RoomStatusCode = "LOBBY" | "IN_PROGRESS" | "FINISHED";
+export type PlayModeCode = "ONLINE" | "IN_PERSON" | "PASS_AND_PLAY";
+export type GameSubModeCode =
+  | "BUNKER_CLASSIC"
+  | "BUNKER_HARDCORE"
+  | "MAFIA_AUTO_HOST"
+  | "MAFIA_ONLINE"
+  | "EMPIRE_FLASH"
+  | "EMPIRE_INTERACTIVE";
 
 export interface PlayerView {
   id: string;
@@ -9,6 +17,33 @@ export interface PlayerView {
   isHost: boolean;
   isAlive: boolean;
   isConnected: boolean;
+}
+
+export interface GameSubModeCatalogItem {
+  code: GameSubModeCode;
+  gameTypeCode: GameTypeCode;
+  title: string;
+  howItPlays: string;
+  phoneUsage: string;
+  bestFor: string;
+  sortOrder: number;
+}
+
+export interface MafiaRoleCatalogItem {
+  code: string;
+  title: string;
+  team: string;
+  description: string;
+  nightOrder: number;
+  isAdult: boolean;
+}
+
+export interface EmpireThemeCatalogItem {
+  id: number;
+  title: string;
+  description: string;
+  exampleHint: string;
+  isAdult: boolean;
 }
 
 export interface BunkerCardView {
@@ -24,6 +59,21 @@ export interface BunkerCardView {
   isRevealed: boolean;
   revealedInRound: number | null;
   isUsed: boolean;
+}
+
+export interface BunkerEventView {
+  id: string;
+  roundNumber: number;
+  title: string;
+  description: string;
+  impactNote: string;
+  isAdult: boolean;
+}
+
+export interface BunkerCategoryView {
+  code: string;
+  label: string;
+  sortOrder: number;
 }
 
 export interface BunkerPublicState {
@@ -43,6 +93,8 @@ export interface BunkerPublicState {
     problemDescription: string;
   } | null;
   slotsTotal: number;
+  categories: BunkerCategoryView[];
+  events: BunkerEventView[];
   revealedCardsByPlayer: Record<string, BunkerCardView[]>;
   myCards: BunkerCardView[];
   votedPlayerIds: string[];
@@ -58,6 +110,7 @@ export interface MafiaPublicState {
     title: string;
     team: string;
     description: string;
+    isAdult: boolean;
   } | null;
   mafiaAllies: { id: string; nickname: string; roleTitle: string }[];
   roleCounts: Record<string, number>;
@@ -76,6 +129,7 @@ export interface EmpireSubmissionItem {
   wordDisplay: string;
   displayOrder: number;
   isGuessed: boolean;
+  isBot?: boolean;
 }
 
 export interface EmpirePublicState {
@@ -87,8 +141,17 @@ export interface EmpirePublicState {
   } | null;
   hasSubmitted: boolean;
   myWord: string | null;
+  myWords: string[];
+  wordsPerPlayer: number;
+  botWordsCount: number;
   submittedCount: number;
+  totalRequiredWords: number;
   totalPlayers: number;
+  flashEndsAt: string | null;
+  rewatchActive: boolean;
+  rewatchYesCount: number;
+  rewatchNoCount: number;
+  myRewatchVote: boolean | null;
   memorizeList: EmpireSubmissionItem[];
   remainingWords: string[];
   allegiances: Record<string, string>; // playerId -> emperorPlayerId
@@ -101,10 +164,17 @@ export interface RoomStatePayload {
     code: string;
     gameTypeCode: GameTypeCode;
     statusCode: RoomStatusCode;
+    playModeCode: PlayModeCode;
+    subModeCode: GameSubModeCode | null;
+    allowAdult: boolean;
+    botWordsCount: number;
+    revealDurationSec: number;
+    bunkerSlots: number | null;
     hostPlayerId: string | null;
     roundTimerSec: number;
   };
   me: PlayerView;
+  actingPlayer: PlayerView;
   players: PlayerView[];
   gameState: {
     phaseCode: string;
@@ -114,10 +184,12 @@ export interface RoomStatePayload {
     phaseEndsAt: string | null;
     winnerSummary: string | null;
   } | null;
+  subModes: GameSubModeCatalogItem[];
+  mafiaRolesCatalog: MafiaRoleCatalogItem[];
   mafiaConfig: Record<string, number>;
   empireThemeId: number | null;
   empireCustomTheme: string | null;
-  empireThemes: { id: number; title: string; description: string; exampleHint: string }[];
+  empireThemes: EmpireThemeCatalogItem[];
   bunker: BunkerPublicState | null;
   mafia: MafiaPublicState | null;
   empire: EmpirePublicState | null;

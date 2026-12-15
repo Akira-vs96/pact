@@ -10,12 +10,17 @@ import {
   Vote,
   RotateCcw,
   Trash2,
+  Zap,
+  ChevronDown,
+  ChevronUp,
+  Table2,
 } from "lucide-react";
 import type { BunkerCardView, RoomStatePayload } from "@/lib/types";
 import { CountdownTimer } from "@/components/CountdownTimer";
 
 interface BunkerGameProps {
   state: RoomStatePayload;
+  tvMode?: boolean;
   onAction: (payload: Record<string, unknown>) => Promise<void>;
   onPlayAgain: () => Promise<void>;
   onCloseRoom: () => Promise<void>;
@@ -30,21 +35,28 @@ const BUNKER_PHASES = [
 
 export function BunkerGame({
   state,
+  tvMode = false,
   onAction,
   onPlayAgain,
   onCloseRoom,
 }: BunkerGameProps) {
   const bunker = state.bunker;
   const gs = state.gameState;
+  const me = state.actingPlayer;
+
   const [specialCard, setSpecialCard] = useState<BunkerCardView | null>(null);
   const [specialTargetId, setSpecialTargetId] = useState<string>("");
+  const [eventsExpanded, setEventsExpanded] = useState(false);
 
   if (!bunker || !gs) return null;
 
   const isHost = state.me.isHost;
-  const isMyTurn = gs.activePlayerId === state.me.id;
+  const isMyTurn = gs.activePlayerId === me.id;
   const activePlayer = state.players.find((p) => p.id === gs.activePlayerId);
   const alivePlayers = state.players.filter((p) => p.isAlive);
+  const latestEvent = bunker.events[0] ?? null;
+  const olderEvents = bunker.events.slice(1);
+  const matrixCategories = bunker.categories.filter((c) => c.code !== "SPECIAL_ACTION");
 
   const handleUseSpecial = async () => {
     if (!specialCard) return;
@@ -56,6 +68,9 @@ export function BunkerGame({
     setSpecialCard(null);
     setSpecialTargetId("");
   };
+
+  const needsTarget = (effect: string | null) =>
+    effect !== "CHANGE_CATASTROPHE" && effect !== "TRIGGER_EVENT";
 
   return (
     <div className="space-y-5">
@@ -92,6 +107,53 @@ export function BunkerGame({
         <div className="rounded-2xl px-4 py-3 text-sm font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-300">
           {bunker.lastEliminatedNickname}
         </div>
+      )}
+
+      {/* Hardcore Round Event Highlight */}
+      {latestEvent && (
+        <section className="pact-surface rounded-3xl p-5 border-2 space-y-2" style={{ borderColor: "var(--accent)" }}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide" style={{ color: "var(--accent)" }}>
+              <Zap className="w-4 h-4" />
+              <span>Событие в бункере • Раунд {latestEvent.roundNumber}</span>
+              {latestEvent.isAdult && (
+                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
+                  18+
+                </span>
+              )}
+            </div>
+            {olderEvents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setEventsExpanded((v) => !v)}
+                className="text-xs font-semibold inline-flex items-center gap-1 opacity-80 hover:opacity-100 cursor-pointer"
+              >
+                <span>История ({olderEvents.length})</span>
+                {eventsExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+            )}
+          </div>
+          <h3 className="font-display text-base sm:text-lg font-bold">{latestEvent.title}</h3>
+          <p className="text-sm leading-relaxed" style={{ color: "var(--text-muted)" }}>
+            {latestEvent.description}
+          </p>
+          <p className="text-xs font-semibold" style={{ color: "var(--accent)" }}>
+            Влияние: {latestEvent.impactNote}
+          </p>
+
+          {eventsExpanded && olderEvents.length > 0 && (
+            <div className="pt-2 border-t space-y-2" style={{ borderColor: "var(--border-subtle)" }}>
+              {olderEvents.map((ev) => (
+                <div key={ev.id} className="pact-well rounded-xl p-3 text-xs space-y-0.5">
+                  <div className="font-bold">
+                    Раунд {ev.roundNumber}: {ev.title}
+                  </div>
+                  <div style={{ color: "var(--text-muted)" }}>{ev.impactNote}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Catastrophe & Bunker Dossier */}
@@ -157,13 +219,13 @@ export function BunkerGame({
         <div
           className="rounded-2xl p-4 border flex items-center justify-between gap-3"
           style={{
-            backgroundColor: isMyTurn ? "var(--accent-soft)" : "var(--bg-surface)",
-            borderColor: isMyTurn ? "var(--accent)" : "var(--border-subtle)",
+            backgroundColor: !tvMode && isMyTurn ? "var(--accent-soft)" : "var(--bg-surface)",
+            borderColor: !tvMode && isMyTurn ? "var(--accent)" : "var(--border-subtle)",
           }}
         >
           <div>
             <div className="font-display text-sm sm:text-base font-bold">
-              {isMyTurn
+              {!tvMode && isMyTurn
                 ? "Ваш ход! Вскройте 1 карту на телефоне"
                 : `Сейчас выступает: ${activePlayer?.nickname ?? "..."}`}
             </div>
@@ -193,14 +255,18 @@ export function BunkerGame({
             </span>
           </div>
 
-          {!state.me.isAlive ? (
+          {tvMode ? (
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              Игроки голосуют со своих телефонов...
+            </p>
+          ) : !me.isAlive ? (
             <p className="text-sm" style={{ color: "var(--text-muted)" }}>
               Вы изгнаны и наблюдаете за голосованием.
             </p>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {alivePlayers
-                .filter((p) => p.id !== state.me.id)
+                .filter((p) => p.id !== me.id)
                 .filter((p) =>
                   gs.phaseCode === "BUNKER_TIEBREAK"
                     ? bunker.tieCandidates.includes(p.id)
@@ -272,138 +338,147 @@ export function BunkerGame({
         </section>
       )}
 
-      {/* My Cards (Hand) */}
+      {/* My Cards (Hidden in TV Mode) */}
+      {!tvMode && (
+        <section className="pact-surface rounded-3xl p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-display text-base font-bold">Ваши карты ({me.nickname})</h3>
+            {!me.isAlive && (
+              <span className="text-xs font-bold text-rose-400 inline-flex items-center gap-1">
+                <Skull className="w-4 h-4" /> Вы изгнаны
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {bunker.myCards.map((card) => {
+              const isSpecial = card.categoryCode === "SPECIAL_ACTION";
+              const canReveal =
+                me.isAlive &&
+                gs.phaseCode === "BUNKER_REVEAL" &&
+                isMyTurn &&
+                !card.isRevealed &&
+                !isSpecial &&
+                (gs.roundNumber > 1 || card.isMandatoryFirstRound);
+
+              const canUseSpecial =
+                me.isAlive &&
+                isSpecial &&
+                !card.isUsed &&
+                gs.phaseCode !== "BUNKER_RESULT";
+
+              return (
+                <div
+                  key={card.id}
+                  className={`rounded-2xl p-4 border flex flex-col justify-between gap-3 ${
+                    card.isRevealed ? "pact-well" : "pact-surface"
+                  }`}
+                  style={canReveal ? { borderColor: "var(--accent)" } : undefined}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[11px] font-bold uppercase" style={{ color: "var(--accent)" }}>
+                        {card.categoryLabel}
+                      </span>
+                      {card.isRevealed && (
+                        <span className="text-[11px] font-semibold text-emerald-400 inline-flex items-center gap-1">
+                          <Eye className="w-3 h-3" /> Вскрыта
+                        </span>
+                      )}
+                    </div>
+                    <div className="font-bold text-sm">{card.title}</div>
+                    <p className="text-xs mt-1 leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                      {card.detail}
+                    </p>
+                  </div>
+
+                  {canReveal && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAction({ action: "bunker:reveal-card", playerCardId: card.id })
+                      }
+                      className="pact-btn-primary w-full py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                    >
+                      Вскрыть карту
+                    </button>
+                  )}
+
+                  {canUseSpecial && (
+                    <button
+                      type="button"
+                      onClick={() => setSpecialCard(card)}
+                      className="pact-well w-full py-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:opacity-85 cursor-pointer"
+                      style={{ color: "var(--accent)" }}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Применить карту</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Summary Matrix Table (Players × Categories) */}
       <section className="pact-surface rounded-3xl p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="font-display text-base font-bold">Ваши карты</h3>
-          {!state.me.isAlive && (
-            <span className="text-xs font-bold text-rose-400 inline-flex items-center gap-1">
-              <Skull className="w-4 h-4" /> Вы изгнаны
-            </span>
-          )}
+        <div className="flex items-center gap-2">
+          <Table2 className="w-5 h-5" style={{ color: "var(--accent)" }} />
+          <h3 className="font-display text-base font-bold">Сводная таблица стола</h3>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {bunker.myCards.map((card) => {
-            const isSpecial = card.categoryCode === "SPECIAL_ACTION";
-            const canReveal =
-              state.me.isAlive &&
-              gs.phaseCode === "BUNKER_REVEAL" &&
-              isMyTurn &&
-              !card.isRevealed &&
-              !isSpecial &&
-              (gs.roundNumber > 1 || card.isMandatoryFirstRound);
-
-            const canUseSpecial =
-              state.me.isAlive &&
-              isSpecial &&
-              !card.isUsed &&
-              gs.phaseCode !== "BUNKER_RESULT";
-
-            return (
-              <div
-                key={card.id}
-                className={`rounded-2xl p-4 border flex flex-col justify-between gap-3 ${
-                  card.isRevealed ? "pact-well" : "pact-surface"
-                }`}
-                style={
-                  canReveal
-                    ? { borderColor: "var(--accent)" }
-                    : undefined
-                }
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="text-[11px] font-bold uppercase" style={{ color: "var(--accent)" }}>
-                      {card.categoryLabel}
-                    </span>
-                    {card.isRevealed && (
-                      <span className="text-[11px] font-semibold text-emerald-400 inline-flex items-center gap-1">
-                        <Eye className="w-3 h-3" /> Вскрыта
-                      </span>
-                    )}
-                  </div>
-                  <div className="font-bold text-sm">{card.title}</div>
-                  <p className="text-xs mt-1 leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                    {card.detail}
-                  </p>
-                </div>
-
-                {canReveal && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAction({ action: "bunker:reveal-card", playerCardId: card.id })
-                    }
-                    className="pact-btn-primary w-full py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+        <div className="overflow-x-auto rounded-2xl border" style={{ borderColor: "var(--border-subtle)" }}>
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="pact-well">
+                <th className="p-3 font-bold sticky left-0 z-10 pact-well min-w-[130px]">
+                  Игрок
+                </th>
+                {matrixCategories.map((cat) => (
+                  <th key={cat.code} className="p-3 font-bold whitespace-nowrap min-w-[130px]">
+                    {cat.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {state.players.map((p) => {
+                const revealed = bunker.revealedCardsByPlayer[p.id] ?? [];
+                const byCat = new Map(revealed.map((c) => [c.categoryCode, c]));
+                return (
+                  <tr
+                    key={p.id}
+                    className={`border-t ${!p.isAlive ? "opacity-45" : ""}`}
+                    style={{ borderColor: "var(--border-subtle)" }}
                   >
-                    Вскрыть карту
-                  </button>
-                )}
-
-                {canUseSpecial && (
-                  <button
-                    type="button"
-                    onClick={() => setSpecialCard(card)}
-                    className="pact-well w-full py-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:opacity-85 cursor-pointer"
-                    style={{ color: "var(--accent)" }}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Применить карту</span>
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Other Players' Revealed Cards */}
-      <section className="pact-surface rounded-3xl p-5 space-y-3">
-        <h3 className="font-display text-base font-bold">Стол игроков</h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {state.players.map((p) => {
-            const revealed = bunker.revealedCardsByPlayer[p.id] ?? [];
-            return (
-              <div
-                key={p.id}
-                className={`pact-well rounded-2xl p-4 space-y-2 ${
-                  !p.isAlive ? "opacity-55" : ""
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-bold text-sm">
-                    <span
-                      className="w-3 h-3 rounded-full"
-                      style={{ backgroundColor: p.avatarColor }}
-                    />
-                    <span>{p.nickname}</span>
-                  </div>
-                  <span className="text-xs font-semibold">
-                    {p.isAlive ? "В игре" : "Изгнан"}
-                  </span>
-                </div>
-                {revealed.length === 0 ? (
-                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-                    Пока нет вскрытых карт
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {revealed.map((c) => (
-                      <span
-                        key={c.id}
-                        className="pact-surface px-2.5 py-1 rounded-lg text-xs"
-                        title={c.detail}
-                      >
-                        <strong style={{ color: "var(--accent)" }}>{c.categoryLabel}:</strong>{" "}
-                        {c.title}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                    <td className="p-3 font-bold sticky left-0 z-10 pact-surface whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: p.avatarColor }}
+                        />
+                        <span className={!p.isAlive ? "line-through" : ""}>{p.nickname}</span>
+                      </div>
+                    </td>
+                    {matrixCategories.map((cat) => {
+                      const card = byCat.get(cat.code);
+                      return (
+                        <td key={cat.code} className="p-3 align-top" title={card?.detail}>
+                          {card ? (
+                            <span className="font-semibold">{card.title}</span>
+                          ) : (
+                            <span style={{ color: "var(--text-muted)" }}>—</span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </section>
 
@@ -416,7 +491,7 @@ export function BunkerGame({
               {specialCard.detail}
             </p>
 
-            {specialCard.actionEffectCode !== "CHANGE_CATASTROPHE" && (
+            {needsTarget(specialCard.actionEffectCode) && (
               <div className="space-y-2">
                 <label className="block text-xs font-bold">Выберите цель:</label>
                 <select
@@ -429,7 +504,7 @@ export function BunkerGame({
                     .filter((p) =>
                       specialCard.actionEffectCode === "HEAL_PLAYER"
                         ? true
-                        : p.id !== state.me.id
+                        : p.id !== me.id
                     )
                     .map((p) => (
                       <option key={p.id} value={p.id}>
