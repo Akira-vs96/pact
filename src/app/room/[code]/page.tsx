@@ -1,0 +1,234 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowRight, WifiOff } from "lucide-react";
+import { TopBar } from "@/components/TopBar";
+import { RulesModal } from "@/components/RulesModal";
+import { LobbyView } from "@/components/LobbyView";
+import { BunkerGame } from "@/components/games/BunkerGame";
+import { MafiaGame } from "@/components/games/MafiaGame";
+import { EmpireGame } from "@/components/games/EmpireGame";
+import { saveRoomSession, useRoomSocket } from "@/hooks/useRoomSocket";
+
+export default function RoomPage() {
+  const params = useParams<{ code: string }>();
+  const router = useRouter();
+  const code = String(params.code ?? "").toUpperCase();
+
+  const {
+    state,
+    isConnected,
+    error,
+    setError,
+    closedMessage,
+    needsJoin,
+    connectWithToken,
+    emitWithAck,
+  } = useRoomSocket(code);
+
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [joinNickname, setJoinNickname] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Sync per-game semantic accent token on body
+  useEffect(() => {
+    const gameKey = state?.room.gameTypeCode.toLowerCase() ?? "hub";
+    document.body.setAttribute("data-game", gameKey);
+    return () => {
+      document.body.setAttribute("data-game", "hub");
+    };
+  }, [state?.room.gameTypeCode]);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const handleDirectJoin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (joinNickname.trim().length < 2) {
+      setError("Введите имя (от 2 символов).");
+      return;
+    }
+    setJoining(true);
+    try {
+      const res = await fetch(`/api/rooms/${code}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nickname: joinNickname.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Не удалось войти.");
+        return;
+      }
+      saveRoomSession(data.code, data.sessionToken);
+      connectWithToken(data.sessionToken);
+    } catch {
+      setError("Ошибка сети.");
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const handleUpdateSettings = async (payload: Record<string, unknown>) => {
+    const res = await emitWithAck("room:update-settings", payload);
+    if (!res.ok && res.error) showToast(res.error);
+  };
+
+  const handleStartGame = async () => {
+    const res = await emitWithAck("room:start");
+    if (!res.ok && res.error) showToast(res.error);
+  };
+
+  const handlePlayAgain = async () => {
+    const res = await emitWithAck("room:play-again");
+    if (!res.ok && res.error) showToast(res.error);
+  };
+
+  const handleCloseRoom = async () => {
+    const res = await emitWithAck("room:close");
+    if (!res.ok && res.error) showToast(res.error);
+  };
+
+  const handleGameAction = async (payload: Record<string, unknown>) => {
+    const res = await emitWithAck("game:action", payload);
+    if (!res.ok && res.error) {
+      showToast(res.error);
+    } else if (res.note) {
+      showToast(res.note);
+    }
+  };
+
+  if (closedMessage) {
+    return (
+      <div className="min-h-screen flex flex-col">
+        <TopBar onOpenRules={() => setRulesOpen(true)} />
+        <main className="flex-1 flex items-center justify-center p-4">
+          <div className="pact-surface rounded-3xl p-7 max-w-md w-full text-center space-y-4">
+            <h1 className="font-display text-xl font-bold">Сессия завершена</h1>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              {closedMessage}
+            </p>
+            <button
+              type="button"
+              onClick={() => router.push("/")}
+              className="pact-btn-primary w-full py-3.5 rounded-2xl font-bold text-sm cursor-pointer"
+            >
+              На главную
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <TopBar
+        onOpenRules={() => setRulesOpen(true)}
+        roomCode={code}
+        isConnected={isConnected}
+      />
+
+      {!isConnected && state && (
+        <div className="max-w-5xl w-full mx-auto px-4 mt-1">
+          <div className="rounded-xl px-4 py-2 text-xs font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-300 flex items-center gap-2">
+            <WifiOff className="w-4 h-4" />
+            <span>Соединение прервано — переподключаемся автоматически...</span>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 pact-surface px-5 py-3 rounded-2xl text-sm font-bold border border-amber-500/40 shadow-xl">
+          {toast}
+        </div>
+      )}
+
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 py-5">
+        {needsJoin ? (
+          <div className="max-w-md mx-auto pact-surface rounded-3xl p-6 space-y-5 mt-6">
+            <div>
+              <span className="text-xs font-bold" style={{ color: "var(--accent)" }}>
+                Комната {code}
+              </span>
+              <h1 className="font-display text-2xl font-extrabold mt-1">
+                Вход в игру
+              </h1>
+              <p className="text-sm mt-1" style={{ color: "var(--text-muted)" }}>
+                Представьтесь, чтобы присоединиться к столу.
+              </p>
+            </div>
+
+            <form onSubmit={handleDirectJoin} className="space-y-4">
+              <input
+                type="text"
+                maxLength={24}
+                value={joinNickname}
+                onChange={(e) => setJoinNickname(e.target.value)}
+                placeholder="Ваше имя"
+                className="pact-well w-full px-4 py-3.5 rounded-2xl text-base focus:outline-none focus:ring-2"
+              />
+              {error && (
+                <div className="rounded-xl px-3.5 py-2.5 text-xs font-semibold bg-rose-500/15 text-rose-400">
+                  {error}
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={joining}
+                className="pact-btn-primary w-full py-4 rounded-2xl font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span>{joining ? "Подключение..." : "Присоединиться"}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
+        ) : !state ? (
+          <div className="max-w-md mx-auto pact-surface rounded-3xl p-8 text-center mt-10">
+            <div className="font-display text-base font-bold animate-pact-pulse">
+              Загружаем комнату {code}...
+            </div>
+          </div>
+        ) : state.room.statusCode === "LOBBY" ? (
+          <LobbyView
+            state={state}
+            onUpdateSettings={handleUpdateSettings}
+            onStartGame={handleStartGame}
+            onCloseRoom={handleCloseRoom}
+          />
+        ) : state.room.gameTypeCode === "BUNKER" ? (
+          <BunkerGame
+            state={state}
+            onAction={handleGameAction}
+            onPlayAgain={handlePlayAgain}
+            onCloseRoom={handleCloseRoom}
+          />
+        ) : state.room.gameTypeCode === "MAFIA" ? (
+          <MafiaGame
+            state={state}
+            onAction={handleGameAction}
+            onPlayAgain={handlePlayAgain}
+            onCloseRoom={handleCloseRoom}
+          />
+        ) : (
+          <EmpireGame
+            state={state}
+            onAction={handleGameAction}
+            onPlayAgain={handlePlayAgain}
+            onCloseRoom={handleCloseRoom}
+          />
+        )}
+      </main>
+
+      <RulesModal
+        open={rulesOpen}
+        onClose={() => setRulesOpen(false)}
+        initialGame={state?.room.gameTypeCode ?? "BUNKER"}
+      />
+    </div>
+  );
+}

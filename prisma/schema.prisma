@@ -1,0 +1,318 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// STATIC DICTIONARIES / LOOKUP TABLES (3NF)
+// ============================================================================
+
+model GameType {
+  code        String      @id @db.VarChar(24)
+  title       String      @db.VarChar(64)
+  description String      @db.Text
+  minPlayers  Int         @map("min_players")
+  maxPlayers  Int         @map("max_players")
+  accentKey   String      @map("accent_key") @db.VarChar(24)
+  phases      GamePhase[]
+  rooms       Room[]
+
+  @@map("game_types")
+}
+
+model RoomStatus {
+  code  String @id @db.VarChar(24)
+  label String @db.VarChar(64)
+  rooms Room[]
+
+  @@map("room_statuses")
+}
+
+model GamePhase {
+  code         String      @id @db.VarChar(36)
+  gameTypeCode String      @map("game_type_code") @db.VarChar(24)
+  label        String      @db.VarChar(96)
+  stepOrder    Int         @map("step_order")
+  gameType     GameType    @relation(fields: [gameTypeCode], references: [code])
+  gameStates   GameState[]
+
+  @@index([gameTypeCode, stepOrder])
+  @@map("game_phases")
+}
+
+model BunkerCatastrophe {
+  id                  Int         @id @default(autoincrement())
+  title               String      @db.VarChar(96)
+  description         String      @db.Text
+  severity            Int
+  survivalRequirement String      @map("survival_requirement") @db.Text
+  gameStates          GameState[]
+
+  @@map("bunker_catastrophes")
+}
+
+model BunkerFacility {
+  id                 Int         @id @default(autoincrement())
+  title              String      @db.VarChar(96)
+  areaSqm            Int         @map("area_sqm")
+  foodMonths         Int         @map("food_months")
+  conditionNote      String      @map("condition_note") @db.Text
+  problemDescription String      @map("problem_description") @db.Text
+  gameStates         GameState[]
+
+  @@map("bunker_facilities")
+}
+
+model BunkerCardCategory {
+  code                  String       @id @db.VarChar(24)
+  label                 String       @db.VarChar(64)
+  isMandatoryFirstRound Boolean      @default(false) @map("is_mandatory_first_round")
+  sortOrder             Int          @default(0) @map("sort_order")
+  cards                 BunkerCard[]
+
+  @@map("bunker_card_categories")
+}
+
+model BunkerCard {
+  id               Int                @id @default(autoincrement())
+  categoryCode     String             @map("category_code") @db.VarChar(24)
+  title            String             @db.VarChar(96)
+  detail           String             @db.Text
+  utilityScore     Int                @map("utility_score")
+  actionEffectCode String?            @map("action_effect_code") @db.VarChar(36)
+  category         BunkerCardCategory @relation(fields: [categoryCode], references: [code])
+  playerCards      BunkerPlayerCard[]
+
+  @@index([categoryCode])
+  @@map("bunker_cards")
+}
+
+model MafiaRole {
+  code        String            @id @db.VarChar(24)
+  title       String            @db.VarChar(64)
+  team        String            @db.VarChar(16)
+  description String            @db.Text
+  nightOrder  Int               @map("night_order")
+  playerRoles MafiaPlayerRole[]
+  roomConfigs RoomMafiaConfig[]
+
+  @@map("mafia_roles")
+}
+
+model EmpireTheme {
+  id          Int         @id @default(autoincrement())
+  title       String      @db.VarChar(96)
+  description String      @db.Text
+  exampleHint String      @map("example_hint") @db.VarChar(128)
+  gameStates  GameState[]
+
+  @@map("empire_themes")
+}
+
+// ============================================================================
+// EPHEMERAL ROOM & GAME SESSION TABLES (CASCADE DELETE ON ROOM CLEANUP)
+// ============================================================================
+
+model Room {
+  id                 String              @id @default(uuid()) @db.Uuid
+  code               String              @unique @db.VarChar(4)
+  gameTypeCode       String              @map("game_type_code") @db.VarChar(24)
+  statusCode         String              @default("LOBBY") @map("status_code") @db.VarChar(24)
+  hostPlayerId       String?             @map("host_player_id") @db.Uuid
+  roundTimerSec      Int                 @default(60) @map("round_timer_sec")
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastActivityAt     DateTime            @default(now()) @map("last_activity_at") @db.Timestamptz(6)
+  expiresAt          DateTime            @default(dbgenerated("NOW() + INTERVAL '24 hours'")) @map("expires_at") @db.Timestamptz(6)
+  gameType           GameType            @relation(fields: [gameTypeCode], references: [code])
+  status             RoomStatus          @relation(fields: [statusCode], references: [code])
+  players            SessionPlayer[]
+  gameState          GameState?
+  mafiaConfigs       RoomMafiaConfig[]
+  bunkerPlayerCards  BunkerPlayerCard[]
+  mafiaPlayerRoles   MafiaPlayerRole[]
+  mafiaNightActions  MafiaNightAction[]
+  mafiaNominations   MafiaNomination[]
+  votes              Vote[]
+  empireSubmissions  EmpireSubmission[]
+  empireAllegiances  EmpireAllegiance[]
+
+  @@index([expiresAt])
+  @@index([lastActivityAt])
+  @@index([statusCode])
+  @@map("rooms")
+}
+
+model SessionPlayer {
+  id                  String             @id @default(uuid()) @db.Uuid
+  roomId              String             @map("room_id") @db.Uuid
+  sessionToken        String             @unique @map("session_token") @db.VarChar(64)
+  nickname            String             @db.VarChar(32)
+  avatarColor         String             @map("avatar_color") @db.VarChar(16)
+  seatOrder           Int                @map("seat_order")
+  isHost              Boolean            @default(false) @map("is_host")
+  isAlive             Boolean            @default(true) @map("is_alive")
+  isConnected         Boolean            @default(true) @map("is_connected")
+  joinedAt            DateTime           @default(now()) @map("joined_at") @db.Timestamptz(6)
+  lastSeenAt          DateTime           @default(now()) @map("last_seen_at") @db.Timestamptz(6)
+  room                Room               @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  activeInGameStates  GameState[]        @relation("ActivePlayer")
+  bunkerCards         BunkerPlayerCard[]
+  mafiaRole           MafiaPlayerRole?
+  mafiaActionsActor   MafiaNightAction[] @relation("NightActionActor")
+  mafiaActionsTarget  MafiaNightAction[] @relation("NightActionTarget")
+  mafiaNominationsBy  MafiaNomination[]  @relation("Nominator")
+  mafiaNominationsFor MafiaNomination[]  @relation("Nominee")
+  votesCast           Vote[]             @relation("Voter")
+  votesReceived       Vote[]             @relation("VoteTarget")
+  empireSubmission    EmpireSubmission?
+  empireAllegiance    EmpireAllegiance?  @relation("Vassal")
+  empireVassals       EmpireAllegiance[] @relation("Emperor")
+
+  @@unique([roomId, nickname])
+  @@index([roomId, seatOrder])
+  @@map("session_players")
+}
+
+model GameState {
+  roomId              String             @id @map("room_id") @db.Uuid
+  phaseCode           String             @map("phase_code") @db.VarChar(36)
+  roundNumber         Int                @default(1) @map("round_number")
+  activePlayerId      String?            @map("active_player_id") @db.Uuid
+  phaseEndsAt         DateTime?          @map("phase_ends_at") @db.Timestamptz(6)
+  bunkerCatastropheId Int?               @map("bunker_catastrophe_id")
+  bunkerFacilityId    Int?               @map("bunker_facility_id")
+  bunkerSlotsTotal    Int?               @map("bunker_slots_total")
+  empireThemeId       Int?               @map("empire_theme_id")
+  empireCustomTheme   String?            @map("empire_custom_theme") @db.VarChar(120)
+  winnerSummary       String?            @map("winner_summary") @db.Text
+  updatedAt           DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  room                Room               @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  phase               GamePhase          @relation(fields: [phaseCode], references: [code])
+  activePlayer        SessionPlayer?     @relation("ActivePlayer", fields: [activePlayerId], references: [id], onDelete: SetNull)
+  bunkerCatastrophe   BunkerCatastrophe? @relation(fields: [bunkerCatastropheId], references: [id])
+  bunkerFacility      BunkerFacility?    @relation(fields: [bunkerFacilityId], references: [id])
+  empireTheme         EmpireTheme?       @relation(fields: [empireThemeId], references: [id])
+
+  @@map("game_states")
+}
+
+model RoomMafiaConfig {
+  roomId    String    @map("room_id") @db.Uuid
+  roleCode  String    @map("role_code") @db.VarChar(24)
+  roleCount Int       @map("role_count")
+  room      Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  role      MafiaRole @relation(fields: [roleCode], references: [code])
+
+  @@id([roomId, roleCode])
+  @@map("room_mafia_config")
+}
+
+model BunkerPlayerCard {
+  id              String        @id @default(uuid()) @db.Uuid
+  roomId          String        @map("room_id") @db.Uuid
+  playerId        String        @map("player_id") @db.Uuid
+  cardId          Int           @map("card_id")
+  isRevealed      Boolean       @default(false) @map("is_revealed")
+  revealedInRound Int?          @map("revealed_in_round")
+  isUsed          Boolean       @default(false) @map("is_used")
+  room            Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  player          SessionPlayer @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  card            BunkerCard    @relation(fields: [cardId], references: [id])
+
+  @@unique([roomId, cardId])
+  @@index([playerId])
+  @@map("bunker_player_cards")
+}
+
+model MafiaPlayerRole {
+  playerId String        @id @map("player_id") @db.Uuid
+  roomId   String        @map("room_id") @db.Uuid
+  roleCode String        @map("role_code") @db.VarChar(24)
+  player   SessionPlayer @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  room     Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  role     MafiaRole     @relation(fields: [roleCode], references: [code])
+
+  @@index([roomId])
+  @@map("mafia_player_roles")
+}
+
+model MafiaNightAction {
+  id             String        @id @default(uuid()) @db.Uuid
+  roomId         String        @map("room_id") @db.Uuid
+  roundNumber    Int           @map("round_number")
+  actorPlayerId  String        @map("actor_player_id") @db.Uuid
+  targetPlayerId String        @map("target_player_id") @db.Uuid
+  actionType     String        @map("action_type") @db.VarChar(24)
+  resultNote     String?       @map("result_note") @db.VarChar(160)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  room           Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  actor          SessionPlayer @relation("NightActionActor", fields: [actorPlayerId], references: [id], onDelete: Cascade)
+  target         SessionPlayer @relation("NightActionTarget", fields: [targetPlayerId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, roundNumber, actorPlayerId])
+  @@index([roomId, roundNumber])
+  @@map("mafia_night_actions")
+}
+
+model MafiaNomination {
+  id                String        @id @default(uuid()) @db.Uuid
+  roomId            String        @map("room_id") @db.Uuid
+  roundNumber       Int           @map("round_number")
+  nominatorPlayerId String        @map("nominator_player_id") @db.Uuid
+  nomineePlayerId   String        @map("nominee_player_id") @db.Uuid
+  room              Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  nominator         SessionPlayer @relation("Nominator", fields: [nominatorPlayerId], references: [id], onDelete: Cascade)
+  nominee           SessionPlayer @relation("Nominee", fields: [nomineePlayerId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, roundNumber, nomineePlayerId])
+  @@map("mafia_nominations")
+}
+
+model Vote {
+  id             String        @id @default(uuid()) @db.Uuid
+  roomId         String        @map("room_id") @db.Uuid
+  roundNumber    Int           @map("round_number")
+  voteStage      Int           @default(1) @map("vote_stage")
+  voterPlayerId  String        @map("voter_player_id") @db.Uuid
+  targetPlayerId String        @map("target_player_id") @db.Uuid
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  room           Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  voter          SessionPlayer @relation("Voter", fields: [voterPlayerId], references: [id], onDelete: Cascade)
+  target         SessionPlayer @relation("VoteTarget", fields: [targetPlayerId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, roundNumber, voteStage, voterPlayerId])
+  @@index([roomId, roundNumber, voteStage])
+  @@map("votes")
+}
+
+model EmpireSubmission {
+  id             String        @id @default(uuid()) @db.Uuid
+  roomId         String        @map("room_id") @db.Uuid
+  playerId       String        @unique @map("player_id") @db.Uuid
+  wordDisplay    String        @map("word_display") @db.VarChar(80)
+  wordNormalized String        @map("word_normalized") @db.VarChar(80)
+  displayOrder   Int?          @map("display_order")
+  isGuessed      Boolean       @default(false) @map("is_guessed")
+  room           Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  player         SessionPlayer @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, wordNormalized])
+  @@index([roomId, displayOrder])
+  @@map("empire_submissions")
+}
+
+model EmpireAllegiance {
+  playerId        String        @id @map("player_id") @db.Uuid
+  roomId          String        @map("room_id") @db.Uuid
+  emperorPlayerId String        @map("emperor_player_id") @db.Uuid
+  room            Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  player          SessionPlayer @relation("Vassal", fields: [playerId], references: [id], onDelete: Cascade)
+  emperor         SessionPlayer @relation("Emperor", fields: [emperorPlayerId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, emperorPlayerId])
+  @@map("empire_allegiances")
+}

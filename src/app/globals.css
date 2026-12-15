@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  --bg-canvas: #14161b;
+  --bg-surface: #1c1f27;
+  --bg-well: #262a35;
+  --border-subtle: rgba(241, 239, 234, 0.1);
+  --border-strong: rgba(241, 239, 234, 0.22);
+  --text-primary: #f1efea;
+  --text-muted: #9ca3b2;
+  --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.32);
+
+  --accent: #d4944c;
+  --accent-secondary: #8a7356;
+  --accent-contrast: #14161b;
+  --accent-soft: rgba(212, 148, 76, 0.15);
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f6f5f0;
+  --bg-surface: #ffffff;
+  --bg-well: #eae7df;
+  --border-subtle: rgba(26, 29, 36, 0.1);
+  --border-strong: rgba(26, 29, 36, 0.24);
+  --text-primary: #1a1d24;
+  --text-muted: #5a6270;
+  --shadow-card: 0 8px 24px rgba(26, 29, 36, 0.08);
+
+  --accent: #b56e22;
+  --accent-secondary: #6e5940;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(181, 110, 34, 0.12);
+}
+
+/* Per-game semantic accents */
+[data-game="bunker"] {
+  --accent: #e5a93b;
+  --accent-secondary: #6e8b5a;
+  --accent-contrast: #14161b;
+  --accent-soft: rgba(229, 169, 59, 0.16);
+}
+[data-theme="light"][data-game="bunker"] {
+  --accent: #c48519;
+  --accent-secondary: #4e6b3c;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(196, 133, 25, 0.13);
+}
+
+[data-game="mafia"] {
+  --accent: #d63c4d;
+  --accent-secondary: #4a5162;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(214, 60, 77, 0.16);
+}
+[data-theme="light"][data-game="mafia"] {
+  --accent: #b82536;
+  --accent-secondary: #3a3f4b;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(184, 37, 54, 0.12);
+}
+
+[data-game="empire"] {
+  --accent: #6b78e5;
+  --accent-secondary: #e0b85a;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(107, 120, 229, 0.16);
+}
+[data-theme="light"][data-game="empire"] {
+  --accent: #4c59c9;
+  --accent-secondary: #b68a28;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(76, 89, 201, 0.12);
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  transition: background-color 0.25s ease, color 0.25s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-display {
+  font-family: var(--font-unbounded), system-ui, sans-serif;
+}
+
+.pact-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+.pact-well {
+  background-color: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+}
+
+.pact-btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+  transition: transform 0.12s ease, filter 0.15s ease;
+}
+.pact-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+.pact-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.pact-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@keyframes pact-pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.animate-pact-pulse {
+  animation: pact-pulse-soft 2.2s ease-in-out infinite;
+}
