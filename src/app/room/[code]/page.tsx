@@ -37,7 +37,8 @@ export default function RoomPage() {
 
   const prevStatusRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
-  const prevActivePlayerIdRef = useRef<string | null>(null);
+  const prevActingIdRef = useRef<string | null>(null);
+  const prevRewatchActiveRef = useRef<boolean>(false);
 
   // Sync per-game semantic accent token on body
   useEffect(() => {
@@ -108,75 +109,47 @@ export default function RoomPage() {
     if (!state) return;
     const status = state.room.statusCode;
     const phase = state.gameState?.phaseCode ?? null;
-    const activeId = state.gameState?.activePlayerId ?? null;
+    const actingId = state.actingPlayer.id;
+    const rewatchActive = Boolean(state.empire?.rewatchActive);
 
     const prevStatus = prevStatusRef.current;
     const prevPhase = prevPhaseRef.current;
-    const prevActiveId = prevActivePlayerIdRef.current;
+    const prevActingId = prevActingIdRef.current;
+    const prevRewatchActive = prevRewatchActiveRef.current;
 
     prevStatusRef.current = status;
     prevPhaseRef.current = phase;
-    prevActivePlayerIdRef.current = activeId;
+    prevActingIdRef.current = actingId;
+    prevRewatchActiveRef.current = rewatchActive;
 
     if (state.room.playModeCode !== "PASS_AND_PLAY" || !state.me.isHost || status !== "IN_PROGRESS") {
       return;
     }
 
-    if (prevStatus === "LOBBY") {
-      setPassShieldOpen(true);
-    }
+    const isPublicScreen =
+      phase === "EMPIRE_COUNTDOWN" ||
+      phase === "EMPIRE_MEMORIZE" ||
+      phase === "EMPIRE_RESULT" ||
+      phase === "BUNKER_RESULT" ||
+      phase === "MAFIA_RESULT" ||
+      phase === "MAFIA_MORNING" ||
+      phase === "MAFIA_DAY" ||
+      (phase === "EMPIRE_LIVE_PLAY" && !rewatchActive);
 
-    const PUBLIC_PHASES = new Set([
-      "EMPIRE_COUNTDOWN",
-      "EMPIRE_MEMORIZE",
-      "EMPIRE_LIVE_PLAY",
-      "EMPIRE_RESULT",
-      "BUNKER_RESULT",
-      "MAFIA_RESULT",
-      "MAFIA_MORNING",
-      "MAFIA_DAY",
-    ]);
-
-    if (phase && phase !== prevPhase) {
-      if (PUBLIC_PHASES.has(phase)) {
-        setPassShieldOpen(false);
-      } else if (phase === "BUNKER_VOTE" || phase === "BUNKER_TIEBREAK") {
-        const voted = new Set(state.bunker?.votedPlayerIds ?? []);
-        const firstUnvoted = state.players.find((p) => p.isAlive && !voted.has(p.id));
-        if (firstUnvoted && firstUnvoted.id !== state.actingPlayer.id) {
-          void handleSwitchPassPlayer(firstUnvoted.id);
-        } else {
-          setPassShieldOpen(true);
-        }
-      } else if (phase === "MAFIA_VOTE") {
-        const voted = new Set(state.mafia?.votedPlayerIds ?? []);
-        const firstUnvoted = state.players.find((p) => p.isAlive && !voted.has(p.id));
-        if (firstUnvoted && firstUnvoted.id !== state.actingPlayer.id) {
-          void handleSwitchPassPlayer(firstUnvoted.id);
-        } else {
-          setPassShieldOpen(true);
-        }
-      } else if (phase === "MAFIA_NIGHT") {
-        const firstAlive = state.players.find((p) => p.isAlive);
-        if (firstAlive && firstAlive.id !== state.actingPlayer.id) {
-          void handleSwitchPassPlayer(firstAlive.id);
-        } else {
-          setPassShieldOpen(true);
-        }
-      } else if (phase === "EMPIRE_SUBMIT") {
-        setPassShieldOpen(true);
-      }
+    if (isPublicScreen) {
+      setPassShieldOpen(false);
+      return;
     }
 
     if (
-      (phase === "BUNKER_REVEAL" || phase === "EMPIRE_GUESS") &&
-      activeId &&
-      activeId !== prevActiveId &&
-      activeId !== state.actingPlayer.id
+      prevStatus === "LOBBY" ||
+      (prevActingId !== null && actingId !== prevActingId) ||
+      (phase !== null && phase !== prevPhase) ||
+      (rewatchActive && !prevRewatchActive)
     ) {
-      void handleSwitchPassPlayer(activeId);
+      setPassShieldOpen(true);
     }
-  }, [state, handleSwitchPassPlayer]);
+  }, [state]);
 
   const handleStartGame = async () => {
     const res = await emitWithAck("room:start");
@@ -207,28 +180,6 @@ export default function RoomPage() {
       showToast(res.error);
     } else if (res.note) {
       showToast(res.note);
-    }
-
-    if (res.ok && state?.room.playModeCode === "PASS_AND_PLAY" && state.me.isHost) {
-      const action = String(payload.action ?? "");
-      const alive = state.players.filter((p) => p.isAlive);
-      if (action === "bunker:vote" && state.bunker) {
-        const voted = new Set([...state.bunker.votedPlayerIds, state.actingPlayer.id]);
-        const nextUnvoted = alive.find((p) => !voted.has(p.id));
-        if (nextUnvoted) await handleSwitchPassPlayer(nextUnvoted.id);
-      } else if (action === "mafia:vote" && state.mafia) {
-        const voted = new Set([...state.mafia.votedPlayerIds, state.actingPlayer.id]);
-        const nextUnvoted = alive.find((p) => !voted.has(p.id));
-        if (nextUnvoted) await handleSwitchPassPlayer(nextUnvoted.id);
-      } else if (action === "empire:submit" && state.empire) {
-        const submitted = new Set([...state.empire.submittedPlayerIds, state.actingPlayer.id]);
-        const nextUnsubmitted = state.players.find((p) => !submitted.has(p.id));
-        if (nextUnsubmitted) await handleSwitchPassPlayer(nextUnsubmitted.id);
-      } else if (action === "empire:vote-rewatch" && state.empire) {
-        const voted = new Set([...state.empire.rewatchVotedPlayerIds, state.actingPlayer.id]);
-        const nextUnvoted = state.players.find((p) => !voted.has(p.id));
-        if (nextUnvoted) await handleSwitchPassPlayer(nextUnvoted.id);
-      }
     }
   };
 

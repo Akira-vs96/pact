@@ -685,7 +685,7 @@ export function LobbyView({
               <div className="text-sm font-bold">Состав ролей в Мафии</div>
               {!state.room.allowAdult && (
                 <span className="text-[11px] font-semibold text-amber-400">
-                  Включите 18+, чтобы открыть роли: Куртизанка, Стриптизёрша, Адвокат мафии, Оборотень
+                  Включите 18+, чтобы открыть роли: Куртизанка, Стриптизёр, Адвокат мафии, Оборотень
                 </span>
               )}
             </div>

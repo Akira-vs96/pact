@@ -14,6 +14,7 @@ import {
 import {
   advanceMafiaPhase,
   castMafiaVote,
+  NIGHT_ACTIVE_ROLES,
   nominateMafiaPlayer,
   startMafiaGame,
   submitMafiaNightAction,
@@ -46,6 +47,75 @@ function clearRoomTimer(roomId: string) {
     clearTimeout(existing);
     roomTimers.delete(roomId);
   }
+}
+
+async function resolveNextPassViewerId(roomId: string): Promise<string | null> {
+  const [gs, players] = await Promise.all([
+    prisma.gameState.findUnique({ where: { roomId } }),
+    prisma.sessionPlayer.findMany({ where: { roomId }, orderBy: { seatOrder: "asc" } }),
+  ]);
+  if (!gs || players.length === 0) return null;
+
+  const alive = players.filter((p) => p.isAlive);
+
+  if (gs.phaseCode === "BUNKER_REVEAL" || gs.phaseCode === "EMPIRE_GUESS") {
+    return gs.activePlayerId ?? alive[0]?.id ?? null;
+  }
+
+  if (gs.phaseCode === "BUNKER_VOTE" || gs.phaseCode === "BUNKER_TIEBREAK") {
+    const voteStage = gs.phaseCode === "BUNKER_TIEBREAK" ? 2 : 1;
+    const votes = await prisma.vote.findMany({
+      where: { roomId, roundNumber: gs.roundNumber, voteStage },
+      select: { voterPlayerId: true },
+    });
+    const votedSet = new Set(votes.map((v) => v.voterPlayerId));
+    return alive.find((p) => !votedSet.has(p.id))?.id ?? alive[0]?.id ?? null;
+  }
+
+  if (gs.phaseCode === "MAFIA_VOTE") {
+    const votes = await prisma.vote.findMany({
+      where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 },
+      select: { voterPlayerId: true },
+    });
+    const votedSet = new Set(votes.map((v) => v.voterPlayerId));
+    return alive.find((p) => !votedSet.has(p.id))?.id ?? alive[0]?.id ?? null;
+  }
+
+  if (gs.phaseCode === "MAFIA_NIGHT") {
+    const [roles, actions] = await Promise.all([
+      prisma.mafiaPlayerRole.findMany({ where: { roomId } }),
+      prisma.mafiaNightAction.findMany({
+        where: { roomId, roundNumber: gs.roundNumber },
+        select: { actorPlayerId: true },
+      }),
+    ]);
+    const roleMap = new Map(roles.map((r) => [r.playerId, r.roleCode]));
+    const actedSet = new Set(actions.map((a) => a.actorPlayerId));
+    const nextActor = alive.find(
+      (p) => NIGHT_ACTIVE_ROLES.includes(roleMap.get(p.id) ?? "") && !actedSet.has(p.id)
+    );
+    return nextActor?.id ?? alive[0]?.id ?? null;
+  }
+
+  if (gs.phaseCode === "EMPIRE_SUBMIT") {
+    const subs = await prisma.empireSubmission.findMany({
+      where: { roomId, isBot: false },
+      select: { playerId: true },
+    });
+    const subSet = new Set(subs.map((s) => s.playerId).filter(Boolean));
+    return players.find((p) => !subSet.has(p.id))?.id ?? players[0]?.id ?? null;
+  }
+
+  if (gs.phaseCode === "EMPIRE_LIVE_PLAY" && gs.empireRewatchActive) {
+    const votes = await prisma.empireRewatchVote.findMany({
+      where: { roomId, requestNumber: gs.empireRewatchCount },
+      select: { voterPlayerId: true },
+    });
+    const votedSet = new Set(votes.map((v) => v.voterPlayerId));
+    return players.find((p) => !votedSet.has(p.id))?.id ?? players[0]?.id ?? null;
+  }
+
+  return null;
 }
 
 async function broadcastRoomState(io: SocketIOServer, roomId: string) {
@@ -603,6 +673,13 @@ export function registerSocketHandlers(io: SocketIOServer) {
           await finishEmpireLiveGame(room.id);
         } else {
           throw new Error("Неизвестное игровое действие.");
+        }
+
+        if (room.playModeCode === "PASS_AND_PLAY" && room.hostPlayerId === meta.playerId) {
+          const nextViewer = await resolveNextPassViewerId(room.id);
+          if (nextViewer) {
+            meta.passViewerId = nextViewer;
+          }
         }
 
         ack?.({ ok: true, note });
