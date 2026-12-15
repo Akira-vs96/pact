@@ -147,6 +147,8 @@ export interface EmpirePublicState {
   submittedCount: number;
   totalRequiredWords: number;
   totalPlayers: number;
+  submittedPlayerIds: string[];
+  rewatchVotedPlayerIds: string[];
   flashEndsAt: string | null;
   rewatchActive: boolean;
   rewatchYesCount: number;

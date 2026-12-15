@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, Smartphone, WifiOff } from "lucide-react";
 import { TopBar } from "@/components/TopBar";
@@ -34,6 +34,10 @@ export default function RoomPage() {
   const [privacyHidden, setPrivacyHidden] = useState(false);
   const [tvMode, setTvMode] = useState(false);
   const [passShieldOpen, setPassShieldOpen] = useState(false);
+
+  const prevStatusRef = useRef<string | null>(null);
+  const prevPhaseRef = useRef<string | null>(null);
+  const prevActivePlayerIdRef = useRef<string | null>(null);
 
   // Sync per-game semantic accent token on body
   useEffect(() => {
@@ -91,11 +95,88 @@ export default function RoomPage() {
     if (!res.ok && res.error) showToast(res.error);
   };
 
-  const handleSwitchPassPlayer = async (playerId: string) => {
-    setPassShieldOpen(true);
-    const res = await emitWithAck("room:switch-pass-player", { playerId });
-    if (!res.ok && res.error) showToast(res.error);
-  };
+  const handleSwitchPassPlayer = useCallback(
+    async (playerId: string) => {
+      setPassShieldOpen(true);
+      const res = await emitWithAck("room:switch-pass-player", { playerId });
+      if (!res.ok && res.error) showToast(res.error);
+    },
+    [emitWithAck]
+  );
+
+  useEffect(() => {
+    if (!state) return;
+    const status = state.room.statusCode;
+    const phase = state.gameState?.phaseCode ?? null;
+    const activeId = state.gameState?.activePlayerId ?? null;
+
+    const prevStatus = prevStatusRef.current;
+    const prevPhase = prevPhaseRef.current;
+    const prevActiveId = prevActivePlayerIdRef.current;
+
+    prevStatusRef.current = status;
+    prevPhaseRef.current = phase;
+    prevActivePlayerIdRef.current = activeId;
+
+    if (state.room.playModeCode !== "PASS_AND_PLAY" || !state.me.isHost || status !== "IN_PROGRESS") {
+      return;
+    }
+
+    if (prevStatus === "LOBBY") {
+      setPassShieldOpen(true);
+    }
+
+    const PUBLIC_PHASES = new Set([
+      "EMPIRE_COUNTDOWN",
+      "EMPIRE_MEMORIZE",
+      "EMPIRE_LIVE_PLAY",
+      "EMPIRE_RESULT",
+      "BUNKER_RESULT",
+      "MAFIA_RESULT",
+      "MAFIA_MORNING",
+      "MAFIA_DAY",
+    ]);
+
+    if (phase && phase !== prevPhase) {
+      if (PUBLIC_PHASES.has(phase)) {
+        setPassShieldOpen(false);
+      } else if (phase === "BUNKER_VOTE" || phase === "BUNKER_TIEBREAK") {
+        const voted = new Set(state.bunker?.votedPlayerIds ?? []);
+        const firstUnvoted = state.players.find((p) => p.isAlive && !voted.has(p.id));
+        if (firstUnvoted && firstUnvoted.id !== state.actingPlayer.id) {
+          void handleSwitchPassPlayer(firstUnvoted.id);
+        } else {
+          setPassShieldOpen(true);
+        }
+      } else if (phase === "MAFIA_VOTE") {
+        const voted = new Set(state.mafia?.votedPlayerIds ?? []);
+        const firstUnvoted = state.players.find((p) => p.isAlive && !voted.has(p.id));
+        if (firstUnvoted && firstUnvoted.id !== state.actingPlayer.id) {
+          void handleSwitchPassPlayer(firstUnvoted.id);
+        } else {
+          setPassShieldOpen(true);
+        }
+      } else if (phase === "MAFIA_NIGHT") {
+        const firstAlive = state.players.find((p) => p.isAlive);
+        if (firstAlive && firstAlive.id !== state.actingPlayer.id) {
+          void handleSwitchPassPlayer(firstAlive.id);
+        } else {
+          setPassShieldOpen(true);
+        }
+      } else if (phase === "EMPIRE_SUBMIT") {
+        setPassShieldOpen(true);
+      }
+    }
+
+    if (
+      (phase === "BUNKER_REVEAL" || phase === "EMPIRE_GUESS") &&
+      activeId &&
+      activeId !== prevActiveId &&
+      activeId !== state.actingPlayer.id
+    ) {
+      void handleSwitchPassPlayer(activeId);
+    }
+  }, [state, handleSwitchPassPlayer]);
 
   const handleStartGame = async () => {
     const res = await emitWithAck("room:start");
@@ -126,6 +207,28 @@ export default function RoomPage() {
       showToast(res.error);
     } else if (res.note) {
       showToast(res.note);
+    }
+
+    if (res.ok && state?.room.playModeCode === "PASS_AND_PLAY" && state.me.isHost) {
+      const action = String(payload.action ?? "");
+      const alive = state.players.filter((p) => p.isAlive);
+      if (action === "bunker:vote" && state.bunker) {
+        const voted = new Set([...state.bunker.votedPlayerIds, state.actingPlayer.id]);
+        const nextUnvoted = alive.find((p) => !voted.has(p.id));
+        if (nextUnvoted) await handleSwitchPassPlayer(nextUnvoted.id);
+      } else if (action === "mafia:vote" && state.mafia) {
+        const voted = new Set([...state.mafia.votedPlayerIds, state.actingPlayer.id]);
+        const nextUnvoted = alive.find((p) => !voted.has(p.id));
+        if (nextUnvoted) await handleSwitchPassPlayer(nextUnvoted.id);
+      } else if (action === "empire:submit" && state.empire) {
+        const submitted = new Set([...state.empire.submittedPlayerIds, state.actingPlayer.id]);
+        const nextUnsubmitted = state.players.find((p) => !submitted.has(p.id));
+        if (nextUnsubmitted) await handleSwitchPassPlayer(nextUnsubmitted.id);
+      } else if (action === "empire:vote-rewatch" && state.empire) {
+        const voted = new Set([...state.empire.rewatchVotedPlayerIds, state.actingPlayer.id]);
+        const nextUnvoted = state.players.find((p) => !voted.has(p.id));
+        if (nextUnvoted) await handleSwitchPassPlayer(nextUnvoted.id);
+      }
     }
   };
 
@@ -224,14 +327,14 @@ export default function RoomPage() {
               </h2>
             </div>
             <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-              Убедитесь, что остальные игроки не смотрят в экран.
+              Нажмите, чтобы посмотреть (никому не показывайте!)
             </p>
             <button
               type="button"
               onClick={() => setPassShieldOpen(false)}
               className="pact-btn-primary w-full py-4 rounded-2xl font-bold text-base cursor-pointer"
             >
-              Я {state.actingPlayer.nickname} — открыть экран
+              Я {state.actingPlayer.nickname} — посмотреть экран
             </button>
           </div>
         </div>
@@ -262,6 +365,19 @@ export default function RoomPage() {
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={() => {
+                  const pool = state.players.filter((p) => p.isAlive);
+                  const list = pool.length > 0 ? pool : state.players;
+                  const idx = list.findIndex((p) => p.id === state.actingPlayer.id);
+                  const next = list[(idx + 1) % list.length];
+                  if (next) void handleSwitchPassPlayer(next.id);
+                }}
+                className="pact-btn-primary px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Передать следующему →
+              </button>
             </div>
           </div>
         )}

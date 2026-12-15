@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import {
   Copy,
@@ -37,6 +37,14 @@ const MIN_PLAYERS: Record<GameTypeCode, number> = {
   MAFIA: 5,
   EMPIRE: 3,
 };
+
+function formatPlayersCount(n: number): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${n} игрок`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} игрока`;
+  return `${n} игроков`;
+}
 
 const PLAY_MODES: {
   code: PlayModeCode;
@@ -77,8 +85,10 @@ export function LobbyView({
   const [starting, setStarting] = useState(false);
   const [localName, setLocalName] = useState("");
   const [addingLocal, setAddingLocal] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const isHost = state.me.isHost;
+  const isPassAndPlay = state.room.playModeCode === "PASS_AND_PLAY";
   const minPlayers = MIN_PLAYERS[state.room.gameTypeCode];
   const canStart = state.players.length >= minPlayers;
   const currentSubModes = state.subModes.filter(
@@ -121,11 +131,12 @@ export function LobbyView({
 
   const handleAddLocal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (localName.trim().length < 2) return;
+    if (localName.trim().length < 2 || state.players.length >= 15) return;
     setAddingLocal(true);
     try {
       await onAddLocalPlayer(localName.trim());
       setLocalName("");
+      requestAnimationFrame(() => inputRef.current?.focus());
     } finally {
       setAddingLocal(false);
     }
@@ -133,139 +144,138 @@ export function LobbyView({
 
   return (
     <div className="space-y-5">
-      {/* Top Room Code & QR Invite */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-        <div className="md:col-span-7 pact-surface rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4">
-          <div>
-            <span className="text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
-              Код комнаты для входа с телефона
-            </span>
-            <div className="font-display text-4xl sm:text-5xl font-extrabold tracking-[0.2em] mt-1">
-              {state.room.code}
+      {/* Top Room Code & QR Invite (or compact Pass & Play header) */}
+      {isPassAndPlay ? (
+        <div className="pact-surface rounded-3xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2.5">
+              <span className="pact-well px-3 py-1 rounded-xl font-display text-sm font-extrabold tracking-widest">
+                {state.room.code}
+              </span>
+              <span className="text-xs font-bold uppercase tracking-wide" style={{ color: "var(--accent)" }}>
+                Один телефон на всех (Pass & Play)
+              </span>
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={copyInvite}
-              className="pact-btn-primary px-4 py-3 rounded-2xl text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
-            >
-              {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-              <span>{copied ? "Ссылка скопирована" : "Скопировать ссылку"}</span>
-            </button>
-
-            {isHost && (
-              <button
-                type="button"
-                onClick={onCloseRoom}
-                className="pact-well px-4 py-3 rounded-2xl text-sm font-semibold inline-flex items-center gap-2 text-rose-400 hover:opacity-85 cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Закрыть комнату</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="md:col-span-5 pact-surface rounded-3xl p-5 flex items-center justify-center gap-4">
-          {qrDataUrl ? (
-            <div className="bg-white p-2.5 rounded-2xl shrink-0">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={qrDataUrl}
-                alt={`QR-код для входа в комнату ${state.room.code}`}
-                className="w-28 h-28 sm:w-32 sm:h-32"
-              />
-            </div>
-          ) : null}
-          <div className="text-sm space-y-1">
-            <div className="font-bold">Быстрый вход</div>
-            <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
-              Наведите камеру телефона на QR-код или введите код <strong>{state.room.code}</strong> на главной.
+            <p className="text-xs sm:text-sm" style={{ color: "var(--text-muted)" }}>
+              Дополнительные телефоны и QR-код не нужны — добавьте участников ниже и передавайте устройство по кругу.
             </p>
           </div>
-        </div>
-      </div>
 
-      {/* Players Roster */}
-      <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Users className="w-5 h-5" style={{ color: "var(--accent)" }} />
-            <h2 className="font-display text-base sm:text-lg font-bold">
-              Игроки ({state.players.length})
-            </h2>
-          </div>
-          {!canStart && (
-            <span className="text-xs font-semibold text-amber-400">
-              Нужно минимум {minPlayers} чел.
-            </span>
+          {isHost && (
+            <button
+              type="button"
+              onClick={onCloseRoom}
+              className="pact-well px-4 py-3 rounded-2xl text-sm font-semibold inline-flex items-center gap-2 text-rose-400 hover:opacity-85 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Закрыть комнату</span>
+            </button>
           )}
         </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+          <div className="md:col-span-7 pact-surface rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4">
+            <div>
+              <span className="text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
+                Код комнаты для входа с телефона
+              </span>
+              <div className="font-display text-4xl sm:text-5xl font-extrabold tracking-[0.2em] mt-1">
+                {state.room.code}
+              </div>
+            </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-          {state.players.map((p) => (
-            <div
-              key={p.id}
-              className="pact-well rounded-2xl p-3 flex items-center gap-2.5"
-            >
-              <div
-                className="w-9 h-9 rounded-xl flex items-center justify-center font-display font-bold text-sm text-white shrink-0"
-                style={{ backgroundColor: p.avatarColor }}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={copyInvite}
+                className="pact-btn-primary px-4 py-3 rounded-2xl text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
               >
-                {p.nickname.slice(0, 1).toUpperCase()}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-bold truncate">
-                  {p.nickname}
-                  {p.id === state.me.id ? " (Вы)" : ""}
-                </div>
-                <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      p.isConnected ? "bg-emerald-400" : "bg-slate-500"
-                    }`}
-                  />
-                  <span>{p.isHost ? "Хост" : p.isConnected ? "В сети" : "Офлайн"}</span>
-                </div>
-              </div>
-              {isHost && !p.isHost && state.room.playModeCode === "PASS_AND_PLAY" && (
+                {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{copied ? "Ссылка скопирована" : "Скопировать ссылку"}</span>
+              </button>
+
+              {isHost && (
                 <button
                   type="button"
-                  onClick={() => onRemoveLocalPlayer(p.id)}
-                  className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
-                  title="Удалить игрока"
+                  onClick={onCloseRoom}
+                  className="pact-well px-4 py-3 rounded-2xl text-sm font-semibold inline-flex items-center gap-2 text-rose-400 hover:opacity-85 cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <Trash2 className="w-4 h-4" />
+                  <span>Закрыть комнату</span>
                 </button>
               )}
             </div>
-          ))}
-        </div>
+          </div>
 
-        {/* Pass & Play Local Player Adder */}
-        {isHost && state.room.playModeCode === "PASS_AND_PLAY" && (
-          <form onSubmit={handleAddLocal} className="flex flex-col sm:flex-row gap-2 pt-1">
-            <input
-              type="text"
-              maxLength={24}
-              value={localName}
-              onChange={(e) => setLocalName(e.target.value)}
-              placeholder="Добавить игрока на это устройство (имя)..."
-              className="pact-well flex-1 px-4 py-2.5 rounded-xl text-sm focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={addingLocal || localName.trim().length < 2}
-              className="pact-btn-primary px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Добавить игрока</span>
-            </button>
-          </form>
-        )}
-      </section>
+          <div className="md:col-span-5 pact-surface rounded-3xl p-5 flex items-center justify-center gap-4">
+            {qrDataUrl ? (
+              <div className="bg-white p-2.5 rounded-2xl shrink-0">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={qrDataUrl}
+                  alt={`QR-код для входа в комнату ${state.room.code}`}
+                  className="w-28 h-28 sm:w-32 sm:h-32"
+                />
+              </div>
+            ) : null}
+            <div className="text-sm space-y-1">
+              <div className="font-bold">Быстрый вход</div>
+              <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                Наведите камеру телефона на QR-код или введите код <strong>{state.room.code}</strong> на главной.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Networked Players Roster (Online / In-Person) */}
+      {!isPassAndPlay && (
+        <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-5 h-5" style={{ color: "var(--accent)" }} />
+              <h2 className="font-display text-base sm:text-lg font-bold">
+                Игроки ({state.players.length})
+              </h2>
+            </div>
+            {!canStart && (
+              <span className="text-xs font-semibold text-amber-400">
+                Нужно минимум {minPlayers} чел.
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+            {state.players.map((p) => (
+              <div
+                key={p.id}
+                className="pact-well rounded-2xl p-3 flex items-center gap-2.5"
+              >
+                <div
+                  className="w-9 h-9 rounded-xl flex items-center justify-center font-display font-bold text-sm text-white shrink-0"
+                  style={{ backgroundColor: p.avatarColor }}
+                >
+                  {p.nickname.slice(0, 1).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold truncate">
+                    {p.nickname}
+                    {p.id === state.me.id ? " (Вы)" : ""}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        p.isConnected ? "bg-emerald-400" : "bg-slate-500"
+                      }`}
+                    />
+                    <span>{p.isHost ? "Хост" : p.isConnected ? "В сети" : "Офлайн"}</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Host Settings */}
       <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-5">
@@ -306,6 +316,91 @@ export function LobbyView({
             })}
           </div>
         </div>
+
+        {/* Pass & Play Local Participants Block (directly under Meeting Format) */}
+        {isPassAndPlay && (
+          <div
+            className="rounded-2xl p-4 sm:p-5 border-2 space-y-3.5"
+            style={{
+              borderColor: "var(--accent)",
+              backgroundColor: "var(--accent-soft)",
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                <span className="font-display text-sm sm:text-base font-bold">
+                  Участники за этим устройством ({state.players.length}/15)
+                </span>
+              </div>
+              <span
+                className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
+                  canStart
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "bg-amber-500/20 text-amber-300"
+                }`}
+              >
+                {canStart ? "Готово к старту" : `Нужно минимум ${minPlayers} чел.`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+              {state.players.map((p) => (
+                <div
+                  key={p.id}
+                  className="pact-surface rounded-xl p-2.5 flex items-center gap-2"
+                >
+                  <div
+                    className="w-8 h-8 rounded-lg flex items-center justify-center font-display font-bold text-xs text-white shrink-0"
+                    style={{ backgroundColor: p.avatarColor }}
+                  >
+                    {p.nickname.slice(0, 1).toUpperCase()}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold truncate">{p.nickname}</div>
+                    <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                      {p.isHost ? "Вы • Хост" : "Локальный игрок"}
+                    </div>
+                  </div>
+                  {isHost && !p.isHost && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveLocalPlayer(p.id)}
+                      className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                      title="Удалить игрока"
+                      aria-label={`Удалить ${p.nickname}`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {isHost && (
+              <form onSubmit={handleAddLocal} className="flex flex-col sm:flex-row gap-2">
+                <input
+                  ref={inputRef}
+                  type="text"
+                  maxLength={24}
+                  value={localName}
+                  disabled={state.players.length >= 15}
+                  onChange={(e) => setLocalName(e.target.value)}
+                  placeholder="Имя игрока (Enter для добавления)..."
+                  className="pact-surface flex-1 px-4 py-2.5 rounded-xl text-sm focus:outline-none focus:ring-2"
+                />
+                <button
+                  type="submit"
+                  disabled={addingLocal || localName.trim().length < 2 || state.players.length >= 15}
+                  className="pact-btn-primary px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>+ Добавить игрока</span>
+                </button>
+              </form>
+            )}
+          </div>
+        )}
 
         {/* 2. Game Selector */}
         <div className="space-y-2.5">
@@ -673,8 +768,10 @@ export function LobbyView({
               {starting
                 ? "Раздаём карты..."
                 : canStart
-                  ? "Начать игру"
-                  : `Ждём игроков (${state.players.length}/${minPlayers})`}
+                  ? `Начать игру (${formatPlayersCount(state.players.length)})`
+                  : isPassAndPlay
+                    ? `Добавьте игроков (${state.players.length}/${minPlayers})`
+                    : `Ждём игроков (${state.players.length}/${minPlayers})`}
             </span>
           </button>
         ) : (

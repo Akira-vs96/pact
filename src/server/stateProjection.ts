@@ -277,6 +277,15 @@ export async function buildPlayerRoomState(
     );
     const playerSubsCount = submissions.filter((s) => !s.isBot).length;
     const wordsPerPlayer = getEmpireWordsPerPlayer(room.subModeCode);
+    const subCountByPlayer = new Map<string, number>();
+    for (const s of submissions) {
+      if (!s.isBot && s.playerId) {
+        subCountByPlayer.set(s.playerId, (subCountByPlayer.get(s.playerId) ?? 0) + 1);
+      }
+    }
+    const submittedPlayerIds = Array.from(subCountByPlayer.entries())
+      .filter(([, cnt]) => cnt >= wordsPerPlayer)
+      .map(([pid]) => pid);
 
     const allegiancesRows = await prisma.empireAllegiance.findMany({
       where: { roomId },
@@ -329,6 +338,8 @@ export async function buildPlayerRoomState(
       submittedCount: playerSubsCount,
       totalRequiredWords: room.players.length * wordsPerPlayer,
       totalPlayers: room.players.length,
+      submittedPlayerIds,
+      rewatchVotedPlayerIds: rewatchVotes.map((v) => v.voterPlayerId),
       flashEndsAt: gs.empireFlashEndsAt ? gs.empireFlashEndsAt.toISOString() : null,
       rewatchActive: gs.empireRewatchActive,
       rewatchYesCount: rewatchVotes.filter((v) => v.voteYes).length,

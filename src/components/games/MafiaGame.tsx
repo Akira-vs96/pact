@@ -81,6 +81,10 @@ export function MafiaGame({
   const [voiceEnabled, setVoiceEnabled] = useState(isAutoHost);
   const [speechRate, setSpeechRate] = useState(1.0);
 
+  useEffect(() => {
+    setPeeking(false);
+  }, [me.id, gs?.phaseCode]);
+
   const phaseSpeech = gs
     ? buildPhaseSpeech(gs.phaseCode, mafia?.morningReport ?? null, gs.winnerSummary)
     : "";
@@ -237,7 +241,7 @@ export function MafiaGame({
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
-                Ваша тайная роль (удерживайте, чтобы подсмотреть)
+                Ваша тайная роль (нажмите, чтобы подсмотреть)
               </div>
               {peeking && mafia.myRole ? (
                 <div className="mt-2 space-y-1">
@@ -270,9 +274,6 @@ export function MafiaGame({
 
             <button
               type="button"
-              onPointerDown={() => setPeeking(true)}
-              onPointerUp={() => setPeeking(false)}
-              onPointerLeave={() => setPeeking(false)}
               onClick={() => setPeeking((v) => !v)}
               className="pact-well px-4 py-3 rounded-2xl text-xs font-bold inline-flex items-center gap-2 shrink-0 select-none cursor-pointer"
             >

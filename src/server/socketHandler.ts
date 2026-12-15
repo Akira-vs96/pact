@@ -410,6 +410,16 @@ export function registerSocketHandlers(io: SocketIOServer) {
           await startEmpireGame(room.id);
         }
 
+        if (room.playModeCode === "PASS_AND_PLAY") {
+          const firstPlayer = await prisma.sessionPlayer.findFirst({
+            where: { roomId: room.id },
+            orderBy: { seatOrder: "asc" },
+          });
+          if (firstPlayer) {
+            meta.passViewerId = firstPlayer.id;
+          }
+        }
+
         ack?.({ ok: true });
         await broadcastRoomState(io, meta.roomId);
       } catch (err) {
@@ -609,10 +619,21 @@ export function registerSocketHandlers(io: SocketIOServer) {
       socketMetaMap.delete(socket.id);
 
       try {
-        await prisma.sessionPlayer.updateMany({
-          where: { id: meta.playerId },
-          data: { isConnected: false, lastSeenAt: new Date() },
+        const room = await prisma.room.findUnique({
+          where: { id: meta.roomId },
+          select: { playModeCode: true, hostPlayerId: true },
         });
+        if (room?.playModeCode === "PASS_AND_PLAY" && room.hostPlayerId === meta.playerId) {
+          await prisma.sessionPlayer.updateMany({
+            where: { roomId: meta.roomId },
+            data: { isConnected: false, lastSeenAt: new Date() },
+          });
+        } else {
+          await prisma.sessionPlayer.updateMany({
+            where: { id: meta.playerId },
+            data: { isConnected: false, lastSeenAt: new Date() },
+          });
+        }
         const purged = await cleanupIfFinishedAndEmpty(meta.roomId);
         if (!purged) {
           await broadcastRoomState(io, meta.roomId);
