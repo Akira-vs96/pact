@@ -15,10 +15,26 @@ import {
   Volume2,
   VolumeX,
   Repeat,
+  Pause,
+  Play,
 } from "lucide-react";
 import type { RoomStatePayload } from "@/lib/types";
 import { CountdownTimer } from "@/components/CountdownTimer";
-import { playCue, speakRussian, stopSpeech, unlockAudioAndSpeech } from "@/lib/voiceNarrator";
+import {
+  type MafiaTrackKey,
+  type NarrationPlaybackState,
+  pauseNarration,
+  playCue,
+  playMafiaTracks,
+  resumeNarration,
+  setNarratorRate,
+  setNarratorVolume,
+  startNightAmbience,
+  stopAmbience,
+  stopNarration,
+  subscribeNarrationState,
+  unlockAudioAndSpeech,
+} from "@/lib/voiceNarrator";
 
 interface MafiaGameProps {
   state: RoomStatePayload;
@@ -65,6 +81,53 @@ function buildPhaseSpeech(
   return "";
 }
 
+function buildPhaseTracks(
+  phaseCode: string,
+  roleCounts: Record<string, number>
+): MafiaTrackKey[] {
+  if (phaseCode === "MAFIA_MEET") {
+    return ["meet_mafia"];
+  }
+  if (phaseCode === "MAFIA_NIGHT") {
+    const tracks: MafiaTrackKey[] = ["night_start"];
+    if ((roleCounts.COURTESAN ?? 0) > 0 || (roleCounts.STRIPPER ?? 0) > 0) {
+      tracks.push("night_courtesan");
+    }
+    if ((roleCounts.MAFIA ?? 0) > 0) {
+      tracks.push("night_mafia");
+    }
+    if ((roleCounts.DON ?? 0) > 0) {
+      tracks.push("night_don");
+    }
+    if ((roleCounts.MANIAC ?? 0) > 0) {
+      tracks.push("night_maniac");
+    }
+    if ((roleCounts.COMMISSIONER ?? 0) > 0) {
+      tracks.push("night_commissar");
+    }
+    if ((roleCounts.DOCTOR ?? 0) > 0) {
+      tracks.push("night_doctor");
+    }
+    if (tracks.length === 1) {
+      tracks.push("night_mafia");
+    }
+    return tracks;
+  }
+  if (phaseCode === "MAFIA_MORNING") {
+    return ["morning_wake"];
+  }
+  if (phaseCode === "MAFIA_DAY") {
+    return ["day_discuss"];
+  }
+  if (phaseCode === "MAFIA_VOTE") {
+    return ["day_vote"];
+  }
+  if (phaseCode === "MAFIA_RESULT") {
+    return ["game_over"];
+  }
+  return [];
+}
+
 export function MafiaGame({
   state,
   tvMode = false,
@@ -80,6 +143,12 @@ export function MafiaGame({
   const [peeking, setPeeking] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(isAutoHost);
   const [speechRate, setSpeechRate] = useState(1.0);
+  const [volume, setVolume] = useState(0.9);
+  const [playbackState, setPlaybackState] = useState<NarrationPlaybackState>("idle");
+
+  useEffect(() => {
+    return subscribeNarrationState(setPlaybackState);
+  }, []);
 
   useEffect(() => {
     setPeeking(false);
@@ -88,8 +157,9 @@ export function MafiaGame({
   const phaseSpeech = gs
     ? buildPhaseSpeech(gs.phaseCode, mafia?.morningReport ?? null, gs.winnerSummary)
     : "";
+  const phaseTracks = gs ? buildPhaseTracks(gs.phaseCode, mafia?.roleCounts ?? {}) : [];
 
-  // Voice & audio cue on phase transition
+  // Voice & noir sound design on phase transition
   useEffect(() => {
     if (!gs?.phaseCode) return;
 
@@ -102,21 +172,41 @@ export function MafiaGame({
     if (voiceEnabled && isAutoHost) {
       if (gs.phaseCode === "MAFIA_NIGHT" || gs.phaseCode === "MAFIA_MEET") {
         playCue("night");
+        startNightAmbience();
       } else if (gs.phaseCode === "MAFIA_MORNING") {
+        stopAmbience();
         playCue("morning");
       } else if (gs.phaseCode === "MAFIA_RESULT") {
+        stopAmbience();
         playCue("gong");
+      } else {
+        stopAmbience();
       }
 
-      if (phaseSpeech) {
-        speakRussian(phaseSpeech, speechRate);
+      if (phaseTracks.length > 0) {
+        playMafiaTracks(phaseTracks, {
+          rate: speechRate,
+          volume,
+          fallbackText: phaseSpeech,
+        });
       }
+    } else {
+      stopAmbience();
+      stopNarration();
     }
 
     return () => {
-      stopSpeech();
+      stopNarration();
     };
-  }, [gs?.phaseCode, gs?.roundNumber, voiceEnabled, isAutoHost, phaseSpeech, speechRate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gs?.phaseCode, gs?.roundNumber, voiceEnabled, isAutoHost]);
+
+  useEffect(() => {
+    return () => {
+      stopNarration();
+      stopAmbience();
+    };
+  }, []);
 
   if (!mafia || !gs) return null;
 
@@ -178,17 +268,25 @@ export function MafiaGame({
 
         <div className="flex flex-wrap items-center gap-2">
           {isAutoHost && (
-            <div className="flex items-center gap-1.5 pact-well px-2.5 py-1.5 rounded-xl">
+            <div className="flex flex-wrap items-center gap-1.5 pact-well px-2.5 py-1.5 rounded-xl">
               <button
                 type="button"
                 onClick={() => {
                   const next = !voiceEnabled;
                   setVoiceEnabled(next);
                   if (!next) {
-                    stopSpeech();
+                    stopNarration();
+                    stopAmbience();
                   } else {
                     unlockAudioAndSpeech();
-                    if (phaseSpeech) speakRussian(phaseSpeech, speechRate);
+                    if (isNight) startNightAmbience();
+                    if (phaseTracks.length > 0) {
+                      playMafiaTracks(phaseTracks, {
+                        rate: speechRate,
+                        volume,
+                        fallbackText: phaseSpeech,
+                      });
+                    }
                   }
                 }}
                 className="min-h-[36px] px-2 inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
@@ -202,26 +300,74 @@ export function MafiaGame({
                 <span className="hidden sm:inline">{voiceEnabled ? "Диктор ВКЛ" : "Без звука"}</span>
               </button>
 
+              {voiceEnabled && playbackState !== "idle" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (playbackState === "playing") {
+                      pauseNarration();
+                    } else {
+                      resumeNarration();
+                    }
+                  }}
+                  className="w-9 h-9 rounded-lg flex items-center justify-center hover:opacity-80 cursor-pointer"
+                  title={playbackState === "playing" ? "Пауза" : "Продолжить"}
+                  aria-label={playbackState === "playing" ? "Пауза" : "Продолжить"}
+                >
+                  {playbackState === "playing" ? (
+                    <Pause className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                  ) : (
+                    <Play className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                  )}
+                </button>
+              )}
+
               <select
                 value={speechRate}
-                onChange={(e) => setSpeechRate(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextRate = Number(e.target.value);
+                  setSpeechRate(nextRate);
+                  setNarratorRate(nextRate);
+                }}
                 className="min-h-[36px] bg-transparent text-xs font-bold focus:outline-none cursor-pointer"
                 aria-label="Скорость речи диктора"
               >
                 <option value={0.85}>0.85x</option>
+                <option value={0.95}>0.95x</option>
                 <option value={1.0}>1.0x</option>
-                <option value={1.2}>1.2x</option>
+                <option value={1.15}>1.15x</option>
               </select>
 
-              {voiceEnabled && phaseSpeech && (
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={volume}
+                onChange={(e) => {
+                  const nextVol = Number(e.target.value);
+                  setVolume(nextVol);
+                  setNarratorVolume(nextVol);
+                }}
+                className="w-14 sm:w-20 accent-[var(--accent)] cursor-pointer"
+                aria-label="Громкость диктора"
+                title={`Громкость: ${Math.round(volume * 100)}%`}
+              />
+
+              {voiceEnabled && phaseTracks.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
                     unlockAudioAndSpeech();
-                    speakRussian(phaseSpeech, speechRate);
+                    playMafiaTracks(phaseTracks, {
+                      rate: speechRate,
+                      volume,
+                      fallbackText: phaseSpeech,
+                    });
                   }}
                   className="w-9 h-9 rounded-lg flex items-center justify-center hover:opacity-80 cursor-pointer"
                   title="Повторить фразу ведущего"
+                  aria-label="Повторить фразу ведущего"
                 >
                   <Repeat className="w-4 h-4" style={{ color: "var(--accent)" }} />
                 </button>
@@ -449,9 +595,10 @@ export function MafiaGame({
                         key={p.id}
                         type="button"
                         disabled={blocked}
-                        onClick={() =>
-                          onAction({ action: "mafia:night-action", targetPlayerId: p.id })
-                        }
+                        onClick={() => {
+                          if (voiceEnabled && isAutoHost) playCue("heartbeat");
+                          void onAction({ action: "mafia:night-action", targetPlayerId: p.id });
+                        }}
                         className={`p-4 rounded-2xl border flex items-center justify-between text-sm font-bold transition ${
                           selected ? "pact-btn-primary border-transparent" : "pact-well"
                         } ${blocked ? "opacity-40 cursor-not-allowed" : "cursor-pointer"}`}
