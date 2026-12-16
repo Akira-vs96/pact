@@ -90,6 +90,22 @@ export function stopSpeech() {
   }
 }
 
+/**
+ * Unlocks Web Audio and Web Speech APIs inside a direct user tap/click gesture
+ * (required by iOS Safari / Android Chrome autoplay policies).
+ */
+export function unlockAudioAndSpeech() {
+  getAudioContext();
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  try {
+    const u = new SpeechSynthesisUtterance("");
+    u.volume = 0;
+    window.speechSynthesis.speak(u);
+  } catch {
+    // ignore
+  }
+}
+
 export function speakRussian(text: string, rate = 1.0) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   try {

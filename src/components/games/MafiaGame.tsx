@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import type { RoomStatePayload } from "@/lib/types";
 import { CountdownTimer } from "@/components/CountdownTimer";
-import { playCue, speakRussian, stopSpeech } from "@/lib/voiceNarrator";
+import { playCue, speakRussian, stopSpeech, unlockAudioAndSpeech } from "@/lib/voiceNarrator";
 
 interface MafiaGameProps {
   state: RoomStatePayload;
@@ -184,9 +184,14 @@ export function MafiaGame({
                 onClick={() => {
                   const next = !voiceEnabled;
                   setVoiceEnabled(next);
-                  if (!next) stopSpeech();
+                  if (!next) {
+                    stopSpeech();
+                  } else {
+                    unlockAudioAndSpeech();
+                    if (phaseSpeech) speakRussian(phaseSpeech, speechRate);
+                  }
                 }}
-                className="inline-flex items-center gap-1 text-xs font-bold cursor-pointer"
+                className="min-h-[36px] px-2 inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
                 title={voiceEnabled ? "Выключить озвучку" : "Включить озвучку"}
               >
                 {voiceEnabled ? (
@@ -200,7 +205,7 @@ export function MafiaGame({
               <select
                 value={speechRate}
                 onChange={(e) => setSpeechRate(Number(e.target.value))}
-                className="bg-transparent text-[11px] font-bold focus:outline-none cursor-pointer"
+                className="min-h-[36px] bg-transparent text-xs font-bold focus:outline-none cursor-pointer"
                 aria-label="Скорость речи диктора"
               >
                 <option value={0.85}>0.85x</option>
@@ -211,11 +216,14 @@ export function MafiaGame({
               {voiceEnabled && phaseSpeech && (
                 <button
                   type="button"
-                  onClick={() => speakRussian(phaseSpeech, speechRate)}
-                  className="p-1 rounded-lg hover:opacity-80 cursor-pointer"
+                  onClick={() => {
+                    unlockAudioAndSpeech();
+                    speakRussian(phaseSpeech, speechRate);
+                  }}
+                  className="w-9 h-9 rounded-lg flex items-center justify-center hover:opacity-80 cursor-pointer"
                   title="Повторить фразу ведущего"
                 >
-                  <Repeat className="w-3.5 h-3.5" style={{ color: "var(--accent)" }} />
+                  <Repeat className="w-4 h-4" style={{ color: "var(--accent)" }} />
                 </button>
               )}
             </div>

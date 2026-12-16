@@ -10,6 +10,7 @@ import { BunkerGame } from "@/components/games/BunkerGame";
 import { MafiaGame } from "@/components/games/MafiaGame";
 import { EmpireGame } from "@/components/games/EmpireGame";
 import { saveRoomSession, useRoomSocket } from "@/hooks/useRoomSocket";
+import { unlockAudioAndSpeech } from "@/lib/voiceNarrator";
 
 export default function RoomPage() {
   const params = useParams<{ code: string }>();
@@ -282,7 +283,10 @@ export default function RoomPage() {
             </p>
             <button
               type="button"
-              onClick={() => setPassShieldOpen(false)}
+              onClick={() => {
+                unlockAudioAndSpeech();
+                setPassShieldOpen(false);
+              }}
               className="pact-btn-primary w-full py-4 rounded-2xl font-bold text-base cursor-pointer"
             >
               Я {state.actingPlayer.nickname} — посмотреть экран
