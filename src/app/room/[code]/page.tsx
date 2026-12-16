@@ -106,6 +106,14 @@ export default function RoomPage() {
     [emitWithAck]
   );
 
+  const handleSwitchPassPlayerSilent = useCallback(
+    async (playerId: string) => {
+      const res = await emitWithAck("room:switch-pass-player", { playerId });
+      if (!res.ok && res.error) showToast(res.error);
+    },
+    [emitWithAck]
+  );
+
   useEffect(() => {
     if (!state) return;
     const status = state.room.statusCode;
@@ -403,6 +411,7 @@ export default function RoomPage() {
             state={state}
             tvMode={tvMode}
             onAction={handleGameAction}
+            onSwitchPassPlayer={handleSwitchPassPlayerSilent}
             onPlayAgain={handlePlayAgain}
             onCloseRoom={handleCloseRoom}
           />

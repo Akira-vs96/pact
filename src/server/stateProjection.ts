@@ -9,7 +9,7 @@ import type {
 } from "@/lib/types";
 import { tallyBunkerVotes } from "./engines/bunkerEngine";
 import { getEmpireWordsPerPlayer } from "./engines/empireEngine";
-import { getDefaultMafiaConfig, NIGHT_ACTIVE_ROLES } from "./engines/mafiaEngine";
+import { getDefaultMafiaConfig, getRequiredMafiaNightSteps } from "./engines/mafiaEngine";
 
 /**
  * Builds a strict, per-player sanitized state payload.
@@ -235,10 +235,18 @@ export async function buildPlayerRoomState(
       lastBlockedDoctorTargetId = prevHeal?.targetPlayerId ?? null;
     }
 
-    const nightTotalActors = roles.filter((r) => {
-      const pl = room.players.find((p) => p.id === r.playerId);
-      return pl?.isAlive && NIGHT_ACTIVE_ROLES.includes(r.roleCode);
-    }).length;
+    const aliveWithRoles = room.players
+      .filter((pl) => pl.isAlive)
+      .map((pl) => {
+        const r = roles.find((roleRow) => roleRow.playerId === pl.id);
+        return { id: pl.id, roleCode: r?.roleCode ?? "CIVILIAN" };
+      });
+    const nightTotalActors = getRequiredMafiaNightSteps(room.playModeCode, aliveWithRoles);
+    const nightDoneCount = nightActions.filter((a) =>
+      room.playModeCode === "PASS_AND_PLAY"
+        ? a.actionType !== "INFO"
+        : a.actionType !== "INFO" && a.actionType !== "SLEEP"
+    ).length;
 
     mafia = {
       myRole: myRoleRow
@@ -261,7 +269,7 @@ export async function buildPlayerRoomState(
       myNightTargetId: myNightAction?.targetPlayerId ?? null,
       myNightActionResult: lastCheckAction?.resultNote ?? null,
       lastBlockedDoctorTargetId,
-      nightDoneCount: nightActions.filter((a) => a.actionType !== "INFO").length,
+      nightDoneCount,
       nightTotalActors,
       morningReport: gs.phaseCode !== "MAFIA_RESULT" ? gs.winnerSummary : null,
     };

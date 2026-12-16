@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Trash2,
   ShieldCheck,
+  Smartphone,
   Volume2,
   VolumeX,
   Repeat,
@@ -40,6 +41,7 @@ interface MafiaGameProps {
   state: RoomStatePayload;
   tvMode?: boolean;
   onAction: (payload: Record<string, unknown>) => Promise<void>;
+  onSwitchPassPlayer?: (playerId: string) => Promise<void>;
   onPlayAgain: () => Promise<void>;
   onCloseRoom: () => Promise<void>;
 }
@@ -132,6 +134,7 @@ export function MafiaGame({
   state,
   tvMode = false,
   onAction,
+  onSwitchPassPlayer,
   onPlayAgain,
   onCloseRoom,
 }: MafiaGameProps) {
@@ -140,7 +143,10 @@ export function MafiaGame({
   const me = state.actingPlayer;
 
   const isAutoHost = state.room.subModeCode === "MAFIA_AUTO_HOST";
+  const isPassAndPlay = state.room.playModeCode === "PASS_AND_PLAY";
   const [peeking, setPeeking] = useState(false);
+  const [morningCheckStep, setMorningCheckStep] = useState<"closed" | "select" | "confirm" | "reveal">("closed");
+  const [morningCheckPlayerId, setMorningCheckPlayerId] = useState<string | null>(null);
   const [voiceEnabled, setVoiceEnabled] = useState(isAutoHost);
   const [speechRate, setSpeechRate] = useState(1.0);
   const [volume, setVolume] = useState(0.9);
@@ -153,6 +159,13 @@ export function MafiaGame({
   useEffect(() => {
     setPeeking(false);
   }, [me.id, gs?.phaseCode]);
+
+  useEffect(() => {
+    if (gs?.phaseCode !== "MAFIA_MORNING") {
+      setMorningCheckStep("closed");
+      setMorningCheckPlayerId(null);
+    }
+  }, [gs?.phaseCode]);
 
   const phaseSpeech = gs
     ? buildPhaseSpeech(gs.phaseCode, mafia?.morningReport ?? null, gs.winnerSummary)
@@ -217,6 +230,9 @@ export function MafiaGame({
   const canActAtNight =
     me.isAlive && gs.phaseCode === "MAFIA_NIGHT" && NIGHT_ACTORS.has(myRoleCode);
 
+  const isPublicMorningPass = isPassAndPlay && gs.phaseCode === "MAFIA_MORNING";
+  const selectedMorningPlayer =
+    alivePlayers.find((p) => p.id === morningCheckPlayerId) ?? null;
   const nominatedIds = new Set(mafia.nominations.map((n) => n.nomineeId));
   const voteCandidates =
     nominatedIds.size > 0
@@ -389,8 +405,8 @@ export function MafiaGame({
         </div>
       </div>
 
-      {/* Hold-to-Peek Secret Role Card (hidden on TV Main Screen) */}
-      {!tvMode && (
+      {/* Hold-to-Peek Secret Role Card (hidden on TV Main Screen and public PASS_AND_PLAY Morning) */}
+      {!tvMode && !isPublicMorningPass && (
         <section className="pact-surface rounded-3xl p-5">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -418,6 +434,12 @@ export function MafiaGame({
                       {mafia.mafiaAllies.map((a) => `${a.nickname} (${a.roleTitle})`).join(", ")}
                     </p>
                   )}
+                  {isPassAndPlay && mafia.myNightActionResult && (
+                    <div className="mt-3 rounded-xl px-3.5 py-2.5 text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                      <span>Ночное уведомление: {mafia.myNightActionResult}</span>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="font-display text-lg font-bold mt-1 opacity-60">
@@ -436,13 +458,165 @@ export function MafiaGame({
             </button>
           </div>
 
-          {mafia.myNightActionResult && (
+          {!isPassAndPlay && mafia.myNightActionResult && (
             <div className="mt-3 rounded-xl px-3.5 py-2.5 text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>Ночное уведомление: {mafia.myNightActionResult}</span>
             </div>
           )}
         </section>
+      )}
+
+      {/* PASS_AND_PLAY Morning Privacy Gate */}
+      {!tvMode && isPublicMorningPass && (
+        <section className="pact-surface rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-bold">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>Личные итоги ночи скрыты</span>
+            </div>
+            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+              На общем экране показана только публичная сводка. Комиссар, Дон и другие игроки могут проверить свои уведомления приватно.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMorningCheckStep("select")}
+            className="pact-btn-primary px-4 py-3 rounded-2xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+          >
+            <Eye className="w-4 h-4" />
+            <span>Проверить личные итоги ночи</span>
+          </button>
+        </section>
+      )}
+
+      {/* Private Morning Check Modal for PASS_AND_PLAY */}
+      {isPublicMorningPass && morningCheckStep !== "closed" && (
+        <div className="fixed inset-0 z-40 bg-black/95 backdrop-blur-md flex items-center justify-center p-6">
+          <div className="pact-surface rounded-3xl p-7 max-w-md w-full text-center space-y-5">
+            {morningCheckStep === "select" && (
+              <>
+                <Smartphone className="w-10 h-10 mx-auto" style={{ color: "var(--accent)" }} />
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                    Личные итоги ночи
+                  </div>
+                  <h2 className="font-display text-xl font-extrabold mt-1">
+                    Выберите игрока, которому передаёте телефон
+                  </h2>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {alivePlayers.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setMorningCheckPlayerId(p.id);
+                        setMorningCheckStep("confirm");
+                        void onSwitchPassPlayer?.(p.id);
+                      }}
+                      className="pact-well px-3 py-3 rounded-2xl text-sm font-bold cursor-pointer hover:opacity-90"
+                    >
+                      {p.nickname}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMorningCheckStep("closed");
+                    setMorningCheckPlayerId(null);
+                  }}
+                  className="pact-well w-full py-3 rounded-2xl text-xs font-bold cursor-pointer"
+                >
+                  Закрыть
+                </button>
+              </>
+            )}
+
+            {morningCheckStep === "confirm" && selectedMorningPlayer && (
+              <>
+                <Smartphone className="w-10 h-10 mx-auto" style={{ color: "var(--accent)" }} />
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                    Защита экрана
+                  </div>
+                  <h2 className="font-display text-2xl font-extrabold mt-1">
+                    Передайте телефон игроку {selectedMorningPlayer.nickname}
+                  </h2>
+                </div>
+                <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+                  Убедитесь, что никто не подсматривает, прежде чем открыть личные итоги.
+                </p>
+                <button
+                  type="button"
+                  disabled={state.actingPlayer.id !== selectedMorningPlayer.id}
+                  onClick={() => setMorningCheckStep("reveal")}
+                  className="pact-btn-primary w-full py-4 rounded-2xl font-bold text-sm cursor-pointer disabled:opacity-50"
+                >
+                  {state.actingPlayer.id === selectedMorningPlayer.id
+                    ? `Я ${selectedMorningPlayer.nickname} — показать личные итоги`
+                    : "Переключаем профиль..."}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMorningCheckStep("select");
+                    setMorningCheckPlayerId(null);
+                  }}
+                  className="pact-well w-full py-3 rounded-2xl text-xs font-bold cursor-pointer"
+                >
+                  Выбрать другого игрока
+                </button>
+              </>
+            )}
+
+            {morningCheckStep === "reveal" && (
+              <>
+                <ShieldCheck className="w-10 h-10 mx-auto text-emerald-400" />
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                    Игрок: {state.actingPlayer.nickname}
+                  </div>
+                  <h2 className="font-display text-xl font-extrabold mt-1" style={{ color: "var(--accent)" }}>
+                    {mafia.myRole?.title ?? "Роль"}
+                  </h2>
+                </div>
+                {mafia.myNightActionResult ? (
+                  <div className="rounded-2xl px-4 py-3.5 text-sm font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    {mafia.myNightActionResult}
+                  </div>
+                ) : (
+                  <div className="pact-well rounded-2xl px-4 py-3.5 text-sm" style={{ color: "var(--text-muted)" }}>
+                    Личных уведомлений за эту ночь нет.
+                  </div>
+                )}
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMorningCheckStep("select");
+                      setMorningCheckPlayerId(null);
+                    }}
+                    className="pact-btn-primary w-full py-3.5 rounded-2xl text-sm font-bold cursor-pointer"
+                  >
+                    Скрыть и передать другому
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMorningCheckStep("closed");
+                      setMorningCheckPlayerId(null);
+                    }}
+                    className="pact-well w-full py-3 rounded-2xl text-xs font-bold cursor-pointer"
+                  >
+                    Закрыть
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Morning / Status Report */}
@@ -567,6 +741,26 @@ export function MafiaGame({
             </div>
           ) : !me.isAlive ? (
             <p className="text-sm text-rose-400">Вы выбыли и спите до конца партии.</p>
+          ) : !canActAtNight && isPassAndPlay ? (
+            <div className="pact-well rounded-2xl p-6 text-center space-y-4">
+              <Moon className="w-8 h-8 mx-auto opacity-60" />
+              <div className="space-y-1">
+                <div className="font-bold text-sm">
+                  Вы мирный житель и спите этой ночью
+                </div>
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                  Подтвердите сон и передайте телефон следующему игроку, чтобы не раскрывать роли за столом.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void onAction({ action: "mafia:night-sleep" })}
+                className="pact-btn-primary px-5 py-3.5 rounded-2xl text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <span>Подтвердить сон / Передать дальше</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
           ) : !canActAtNight ? (
             <div className="pact-well rounded-2xl p-6 text-center space-y-2">
               <Moon className="w-8 h-8 mx-auto opacity-60" />

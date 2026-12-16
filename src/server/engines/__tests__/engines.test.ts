@@ -3,7 +3,9 @@ import { evaluateBunkerSurvival, resolveBunkerSlots, tallyBunkerVotes } from "..
 import {
   checkMafiaWinCondition,
   getDefaultMafiaConfig,
+  getRequiredMafiaNightSteps,
   resolveMafiaNightActions,
+  resolveMafiaNightNextPassViewerId,
 } from "../mafiaEngine";
 import { absorbEmpireAllegiance, getEmpireWordsPerPlayer } from "../empireEngine";
 import { normalizeWord } from "../helpers";
@@ -123,6 +125,42 @@ describe("Mafia Engine", () => {
     expect(res.transformedPlayerIds).toEqual(["wolf1"]);
     const comNote = res.checkNotes.find((n) => n.actorPlayerId === "com1");
     expect(comNote?.note).toContain("не относится к мафии");
+  });
+
+  it("cycles PASS_AND_PLAY night viewer through all 5 alive players including Civilians and Werewolf", () => {
+    const aliveIds = ["p1", "p2", "p3", "p4", "p5"];
+    expect(resolveMafiaNightNextPassViewerId(aliveIds, [])).toBe("p1");
+    expect(resolveMafiaNightNextPassViewerId(aliveIds, ["p1"])).toBe("p2");
+    expect(resolveMafiaNightNextPassViewerId(aliveIds, ["p1", "p2"])).toBe("p3");
+    expect(resolveMafiaNightNextPassViewerId(aliveIds, ["p1", "p2", "p3"])).toBe("p4");
+    expect(resolveMafiaNightNextPassViewerId(aliveIds, ["p1", "p2", "p3", "p4"])).toBe("p5");
+    expect(resolveMafiaNightNextPassViewerId(aliveIds, aliveIds)).toBe("p1");
+  });
+
+  it("requires all alive players at night in PASS_AND_PLAY and only active roles in ONLINE/IN_PERSON", () => {
+    const alivePlayers = [
+      { id: "p1", roleCode: "MAFIA" },
+      { id: "p2", roleCode: "COMMISSIONER" },
+      { id: "p3", roleCode: "DOCTOR" },
+      { id: "p4", roleCode: "CIVILIAN" },
+      { id: "p5", roleCode: "WEREWOLF" },
+    ];
+    expect(getRequiredMafiaNightSteps("PASS_AND_PLAY", alivePlayers)).toBe(5);
+    expect(getRequiredMafiaNightSteps("ONLINE", alivePlayers)).toBe(3);
+    expect(getRequiredMafiaNightSteps("IN_PERSON", alivePlayers)).toBe(3);
+  });
+
+  it("does not emit a false blocked note when Courtesan targets a sleeping Civilian", () => {
+    const res = resolveMafiaNightActions(
+      [
+        { actorPlayerId: "court1", targetPlayerId: "civ1", roleCode: "COURTESAN" },
+        { actorPlayerId: "civ1", targetPlayerId: "civ1", roleCode: "CIVILIAN" },
+      ],
+      { court1: "COURTESAN", civ1: "CIVILIAN" },
+      { court1: "Катя", civ1: "Олег" }
+    );
+    expect(res.blockedPlayerIds).toContain("civ1");
+    expect(res.checkNotes.find((n) => n.actorPlayerId === "civ1")).toBeUndefined();
   });
 });
 

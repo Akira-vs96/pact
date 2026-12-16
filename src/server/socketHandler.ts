@@ -14,10 +14,11 @@ import {
 import {
   advanceMafiaPhase,
   castMafiaVote,
-  NIGHT_ACTIVE_ROLES,
   nominateMafiaPlayer,
+  resolveMafiaNightNextPassViewerId,
   startMafiaGame,
   submitMafiaNightAction,
+  submitMafiaNightSleep,
 } from "./engines/mafiaEngine";
 import {
   advanceEmpireFromCountdown,
@@ -82,19 +83,14 @@ async function resolveNextPassViewerId(roomId: string): Promise<string | null> {
   }
 
   if (gs.phaseCode === "MAFIA_NIGHT") {
-    const [roles, actions] = await Promise.all([
-      prisma.mafiaPlayerRole.findMany({ where: { roomId } }),
-      prisma.mafiaNightAction.findMany({
-        where: { roomId, roundNumber: gs.roundNumber },
-        select: { actorPlayerId: true },
-      }),
-    ]);
-    const roleMap = new Map(roles.map((r) => [r.playerId, r.roleCode]));
-    const actedSet = new Set(actions.map((a) => a.actorPlayerId));
-    const nextActor = alive.find(
-      (p) => NIGHT_ACTIVE_ROLES.includes(roleMap.get(p.id) ?? "") && !actedSet.has(p.id)
+    const actions = await prisma.mafiaNightAction.findMany({
+      where: { roomId, roundNumber: gs.roundNumber, actionType: { not: "INFO" } },
+      select: { actorPlayerId: true },
+    });
+    return resolveMafiaNightNextPassViewerId(
+      alive.map((p) => p.id),
+      actions.map((a) => a.actorPlayerId)
     );
-    return nextActor?.id ?? alive[0]?.id ?? null;
   }
 
   if (gs.phaseCode === "EMPIRE_SUBMIT") {
@@ -636,6 +632,8 @@ export function registerSocketHandlers(io: SocketIOServer) {
           await castMafiaVote(room.id, actorId, String(payload.targetPlayerId ?? ""));
         } else if (action === "mafia:night-action") {
           await submitMafiaNightAction(room.id, actorId, String(payload.targetPlayerId ?? ""));
+        } else if (action === "mafia:night-sleep") {
+          await submitMafiaNightSleep(room.id, actorId);
         }
         // EMPIRE ACTIONS
         else if (action === "empire:submit") {

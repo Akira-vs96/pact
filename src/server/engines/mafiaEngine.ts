@@ -14,6 +14,33 @@ export const NIGHT_ACTIVE_ROLES = [
 
 export const ADULT_MAFIA_ROLES = new Set(["COURTESAN", "STRIPPER", "LAWYER", "WEREWOLF"]);
 
+/**
+ * Pure helper to pick the next alive player who has not yet completed a night step
+ * in PASS_AND_PLAY mode (covers both active roles and sleeping civilians).
+ */
+export function resolveMafiaNightNextPassViewerId(
+  alivePlayerIds: string[],
+  actedPlayerIds: Iterable<string>
+): string | null {
+  if (alivePlayerIds.length === 0) return null;
+  const actedSet = new Set(actedPlayerIds);
+  return alivePlayerIds.find((id) => !actedSet.has(id)) ?? alivePlayerIds[0] ?? null;
+}
+
+/**
+ * Pure helper to determine how many night confirmations are required before resolving night.
+ * In PASS_AND_PLAY every alive player must confirm (action or sleep) so roles are not leaked.
+ */
+export function getRequiredMafiaNightSteps(
+  playModeCode: string,
+  alivePlayers: { id: string; roleCode: string }[]
+): number {
+  if (playModeCode === "PASS_AND_PLAY") {
+    return alivePlayers.length;
+  }
+  return alivePlayers.filter((p) => NIGHT_ACTIVE_ROLES.includes(p.roleCode)).length;
+}
+
 export interface NightActionInput {
   actorPlayerId: string;
   targetPlayerId: string;
@@ -100,7 +127,9 @@ export function resolveMafiaNightActions(
   for (const act of actions) {
     if (act.roleCode === "COURTESAN" || act.roleCode === "STRIPPER") {
       blockedSet.add(act.targetPlayerId);
-      const targetAction = actions.find((a) => a.actorPlayerId === act.targetPlayerId);
+      const targetAction = actions.find(
+        (a) => a.actorPlayerId === act.targetPlayerId && NIGHT_ACTIVE_ROLES.includes(a.roleCode)
+      );
       if (targetAction) {
         checkNotes.push({
           actorPlayerId: act.targetPlayerId,
@@ -517,12 +546,46 @@ export async function resolveMafiaDayVote(roomId: string) {
   });
 }
 
+async function checkAndResolveMafiaNight(
+  roomId: string,
+  roundNumber: number,
+  playModeCode: string
+) {
+  const alivePlayers = await prisma.sessionPlayer.findMany({
+    where: { roomId, isAlive: true },
+    include: { mafiaRole: true },
+  });
+
+  const requiredSteps = getRequiredMafiaNightSteps(
+    playModeCode,
+    alivePlayers.map((p) => ({
+      id: p.id,
+      roleCode: p.mafiaRole?.roleCode ?? "CIVILIAN",
+    }))
+  );
+
+  const submittedCount = await prisma.mafiaNightAction.count({
+    where: {
+      roomId,
+      roundNumber,
+      actionType: playModeCode === "PASS_AND_PLAY" ? { not: "INFO" } : { notIn: ["INFO", "SLEEP"] },
+    },
+  });
+
+  if (submittedCount >= requiredSteps) {
+    await resolveMafiaNight(roomId);
+  }
+}
+
 export async function submitMafiaNightAction(
   roomId: string,
   actorId: string,
   targetPlayerId: string
 ) {
-  const gs = await prisma.gameState.findUnique({ where: { roomId } });
+  const [gs, room] = await Promise.all([
+    prisma.gameState.findUnique({ where: { roomId } }),
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+  ]);
   if (!gs || gs.phaseCode !== "MAFIA_NIGHT") {
     throw new Error("Ночные действия доступны только ночью.");
   }
@@ -586,22 +649,55 @@ export async function submitMafiaNightAction(
     },
   });
 
-  // Check if all alive night-active roles have acted
-  const aliveNightActors = await prisma.sessionPlayer.count({
+  await checkAndResolveMafiaNight(roomId, gs.roundNumber, room?.playModeCode ?? "IN_PERSON");
+}
+
+/**
+ * Registers a sleeping player's confirmation in PASS_AND_PLAY mode so civilians
+ * and unconverted werewolves still take a turn with the phone at night.
+ */
+export async function submitMafiaNightSleep(roomId: string, actorId: string) {
+  const [gs, room] = await Promise.all([
+    prisma.gameState.findUnique({ where: { roomId } }),
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+  ]);
+  if (!gs || gs.phaseCode !== "MAFIA_NIGHT") {
+    throw new Error("Ночные действия доступны только ночью.");
+  }
+  if (room?.playModeCode !== "PASS_AND_PLAY") {
+    throw new Error("Подтверждение сна доступно только в режиме «Один телефон на всех».");
+  }
+
+  const actor = await prisma.sessionPlayer.findUnique({
+    where: { id: actorId },
+    include: { mafiaRole: true },
+  });
+  if (!actor?.isAlive || !actor.mafiaRole) {
+    throw new Error("Некорректный игрок.");
+  }
+  if (NIGHT_ACTIVE_ROLES.includes(actor.mafiaRole.roleCode)) {
+    throw new Error("Ваша роль активна ночью — выберите цель.");
+  }
+
+  await prisma.mafiaNightAction.upsert({
     where: {
+      roomId_roundNumber_actorPlayerId: {
+        roomId,
+        roundNumber: gs.roundNumber,
+        actorPlayerId: actorId,
+      },
+    },
+    update: { targetPlayerId: actorId, actionType: "SLEEP" },
+    create: {
       roomId,
-      isAlive: true,
-      mafiaRole: { roleCode: { in: NIGHT_ACTIVE_ROLES } },
+      roundNumber: gs.roundNumber,
+      actorPlayerId: actorId,
+      targetPlayerId: actorId,
+      actionType: "SLEEP",
     },
   });
 
-  const submittedCount = await prisma.mafiaNightAction.count({
-    where: { roomId, roundNumber: gs.roundNumber },
-  });
-
-  if (submittedCount >= aliveNightActors) {
-    await resolveMafiaNight(roomId);
-  }
+  await checkAndResolveMafiaNight(roomId, gs.roundNumber, room.playModeCode);
 }
 
 export async function resolveMafiaNight(roomId: string) {
@@ -624,11 +720,13 @@ export async function resolveMafiaNight(roomId: string) {
   }
 
   const res = resolveMafiaNightActions(
-    actions.map((a) => ({
-      actorPlayerId: a.actorPlayerId,
-      targetPlayerId: a.targetPlayerId,
-      roleCode: playerRoles[a.actorPlayerId] ?? "CIVILIAN",
-    })),
+    actions
+      .filter((a) => a.actionType !== "SLEEP" && a.actionType !== "INFO")
+      .map((a) => ({
+        actorPlayerId: a.actorPlayerId,
+        targetPlayerId: a.targetPlayerId,
+        roleCode: playerRoles[a.actorPlayerId] ?? "CIVILIAN",
+      })),
     playerRoles,
     playerNicknames
   );
