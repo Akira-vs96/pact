@@ -15,10 +15,43 @@ const manrope = Manrope({
   variable: "--font-manrope",
 });
 
+const SITE_TITLE = "Pact (Пакт) — Вечерние игры для компании";
+const SITE_DESCRIPTION =
+  "Браузерная платформа для пати-игр: Бункер, Мафия и Империя. Вход с телефона по 4-буквенному коду.";
+
 export const metadata: Metadata = {
-  title: "Pact (Пакт) — Вечерние игры для компании",
-  description:
-    "Браузерная платформа для пати-игр: Бункер, Мафия и Империя. Вход с телефона по 4-буквенному коду.",
+  metadataBase: new URL("https://pact-party-games.onrender.com"),
+  title: SITE_TITLE,
+  description: SITE_DESCRIPTION,
+  icons: {
+    icon: [
+      { url: "/favicon.ico" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    apple: "/apple-touch-icon.png",
+  },
+  openGraph: {
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    url: "https://pact-party-games.onrender.com",
+    siteName: "Pact (Пакт)",
+    locale: "ru_RU",
+    type: "website",
+    images: [
+      {
+        url: "/og-image.png",
+        width: 1200,
+        height: 630,
+        alt: "Pact — Вечерние игры для компании",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    images: ["/og-image.png"],
+  },
 };
 
 export const viewport: Viewport = {
