@@ -1,133 +1,107 @@
 #!/usr/bin/env python3
 """
-Pre-renders atmospheric native Russian neural voice tracks for Mafia Auto-Host
-using Silero TTS v4 (speaker 'eugene', zero foreign accent) and ffmpeg
-concatenation with dramatic pauses, noir pacing, and loudness normalization.
+Pre-renders clean Russian neural voice tracks for Mafia Auto-Host
+using Microsoft Edge TTS (ru-RU-DmitryNeural, rate=-6%, pitch=+0Hz)
+and ffmpeg concatenation with dramatic pauses and loudness normalization.
 """
 
+import asyncio
 import os
 import subprocess
 import tempfile
-import urllib.request
 from pathlib import Path
-import numpy as np
-import scipy.io.wavfile as wavfile
-import torch
+import edge_tts
 
-MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
-MODEL_PATH = Path("/tmp/silero_v4_ru.pt")
-SPEAKER = "eugene"
-SAMPLE_RATE = 48000
+VOICE = "ru-RU-DmitryNeural"
+RATE = "-6%"
+PITCH = "+0Hz"
 
 OUT_DIR = Path(__file__).resolve().parent.parent / "public" / "audio" / "mafia"
 
-# Each track is a list of (russian_text_with_optional_stress_marks, pause_ms_after_sentence).
+# Each track is a list of (sentence_text, pause_ms_after_sentence).
 TRACKS: dict[str, list[tuple[str, int]]] = {
     "meet_mafia": [
-        ("Г+ород засып+ает.", 850),
-        ("Все закрыв+ают глаз+а.", 950),
-        ("Просып+ается М+афия — посмотр+ите друг на др+уга и зап+омните сво+их.", 1100),
-        ("М+афия засып+ает.", 400),
+        ("Город засыпает.", 850),
+        ("Все закрывают глаза.", 950),
+        ("Просыпается Мафия — посмотрите друг на друга и запомните своих.", 1100),
+        ("Мафия засыпает.", 400),
     ],
     "night_start": [
-        ("Наступ+ает ночь.", 800),
-        ("Г+ород погруж+ается во тьму.", 750),
-        ("Все закрыв+ают глаз+а.", 700),
+        ("Наступает ночь.", 800),
+        ("Город погружается во тьму.", 750),
+        ("Все закрывают глаза.", 700),
     ],
     "night_mafia": [
-        ("Просып+ается М+афия.", 800),
-        ("В+ыберите сво+ю ж+ертву в телеф+оне.", 600),
+        ("Просыпается Мафия.", 800),
+        ("Выберите свою жертву в телефоне.", 600),
     ],
     "night_don": [
-        ("Просып+ается Дон м+афии.", 800),
-        ("В+ыберите цель для пров+ерки и в+ыстрела.", 600),
+        ("Просыпается Дон мафии.", 800),
+        ("Выберите цель для проверки и выстрела.", 600),
     ],
     "night_commissar": [
-        ("Просып+ается Комисс+ар.", 800),
-        ("В+ыберите игрок+а для пров+ерки на принадл+ежность к м+афии.", 600),
+        ("Просыпается Комиссар.", 800),
+        ("Выберите игрока для проверки на принадлежность к мафии.", 600),
     ],
     "night_doctor": [
-        ("Просып+ается Д+октор.", 800),
-        ("Ког+о вы спас+ёте +этой н+очью?", 600),
+        ("Просыпается Доктор.", 800),
+        ("Кого вы спасёте этой ночью?", 600),
     ],
     "night_maniac": [
-        ("Просып+ается Мань+як.", 800),
-        ("Вр+емя один+очной ох+оты — в+ыберите цель.", 600),
+        ("Просыпается Маньяк.", 800),
+        ("Время одиночной охоты — выберите цель.", 600),
     ],
     "night_courtesan": [
-        ("Просып+ается Куртиз+анка.", 800),
-        ("В+ыберите тог+о, кто провед+ёт +эту ночь с в+ами и потер+яет ход.", 600),
+        ("Просыпается Куртизанка.", 800),
+        ("Выберите того, кто проведёт эту ночь с вами и потеряет ход.", 600),
     ],
     "morning_wake": [
-        ("Наступ+ает +утро.", 850),
-        ("Г+ород просып+ается.", 750),
-        ("Все открыв+ают глаз+а и узна+ют ит+оги н+очи.", 500),
+        ("Наступает утро.", 850),
+        ("Город просыпается.", 750),
+        ("Все открывают глаза и узнают итоги ночи.", 500),
     ],
     "day_discuss": [
-        ("Наступ+ает день.", 750),
-        ("Обсуд+ите ночн+ые соб+ытия и в+ыдвиньте подозрева+емых на суд.", 500),
+        ("Наступает день.", 750),
+        ("Обсудите ночные события и выдвиньте подозреваемых на суд.", 500),
     ],
     "day_vote": [
-        ("Вним+ание, дневн+ое голосов+ание!", 850),
-        ("В+ыберите игрок+а на выбыв+ание в сво+их телеф+онах.", 500),
+        ("Внимание, дневное голосование!", 850),
+        ("Выберите игрока на выбывание в своих телефонах.", 500),
     ],
     "game_over": [
-        ("Игр+а завершен+а!", 850),
-        ("Все м+аски сбр+ошены — смотр+ите ит+оги п+артии на экр+ане.", 500),
+        ("Игра завершена!", 850),
+        ("Все маски сброшены — смотрите итоги партии на экране.", 500),
     ],
 }
 
 
-def load_model():
-    if not MODEL_PATH.exists():
-        print(f"Downloading Silero v4 model to {MODEL_PATH}...")
-        urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
-
-    device = torch.device("cpu")
-    torch.set_num_threads(4)
-    model = torch.package.PackageImporter(str(MODEL_PATH)).load_pickle("tts_models", "model")
-    model.to(device)
-    return model
-
-
-def synth_segment(model, text: str, out_wav: Path) -> None:
-    audio_tensor = model.apply_tts(
-        text=text,
-        speaker=SPEAKER,
-        sample_rate=SAMPLE_RATE,
-        put_accent=True,
-        put_yo=True,
-    )
-    samples = np.clip(audio_tensor.cpu().numpy(), -1.0, 1.0)
-    pcm16 = (samples * 32767.0).astype(np.int16)
-    wavfile.write(str(out_wav), SAMPLE_RATE, pcm16)
+async def synth_segment(text: str, out_path: Path) -> None:
+    last_err: Exception | None = None
+    for attempt in range(4):
+        try:
+            communicate = edge_tts.Communicate(text=text, voice=VOICE, rate=RATE, pitch=PITCH)
+            await communicate.save(str(out_path))
+            await asyncio.sleep(0.35)
+            return
+        except Exception as exc:
+            last_err = exc
+            await asyncio.sleep(1.5 * (attempt + 1))
+    if last_err:
+        raise last_err
 
 
-def build_track(model, track_name: str, segments: list[tuple[str, int]], tmp_dir: Path) -> Path:
+def build_track(track_name: str, segments: list[tuple[str, int]], tmp_dir: Path) -> Path:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     final_mp3 = OUT_DIR / f"{track_name}.mp3"
 
     wav_parts: list[Path] = []
     for idx, (text, pause_ms) in enumerate(segments):
-        raw_wav = tmp_dir / f"{track_name}_{idx}_raw.wav"
-        seg_wav = tmp_dir / f"{track_name}_{idx}.wav"
-        synth_segment(model, text, raw_wav)
+        raw_mp3 = tmp_dir / f"{track_name}_{idx}.mp3"
+        asyncio.run(synth_segment(text, raw_mp3))
 
-        # Slightly slower noir cadence (atempo=0.94) and uniform 44100Hz mono WAV
+        seg_wav = tmp_dir / f"{track_name}_{idx}.wav"
         subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-i",
-                str(raw_wav),
-                "-af",
-                "atempo=0.94",
-                "-ar",
-                "44100",
-                "-ac",
-                "1",
-                str(seg_wav),
-            ],
+            ["ffmpeg", "-y", "-i", str(raw_mp3), "-ar", "44100", "-ac", "1", str(seg_wav)],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -181,7 +155,6 @@ def build_track(model, track_name: str, segments: list[tuple[str, int]], tmp_dir
         stderr=subprocess.DEVNULL,
     )
 
-    # Loudness-normalize and encode to 128kbps MP3
     subprocess.run(
         [
             "ffmpeg",
@@ -206,11 +179,10 @@ def build_track(model, track_name: str, segments: list[tuple[str, int]], tmp_dir
 
 
 def main() -> None:
-    model = load_model()
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         for name, segs in TRACKS.items():
-            out = build_track(model, name, segs, tmp_dir)
+            out = build_track(name, segs, tmp_dir)
             size_kb = os.path.getsize(out) / 1024
             print(f"Generated {out.name} ({size_kb:.1f} KB)")
 
