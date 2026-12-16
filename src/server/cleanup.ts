@@ -1,5 +1,6 @@
 import cron from "node-cron";
 import { prisma } from "@/lib/prisma";
+import { purgeRoomChatInCloudflare } from "./chatService";
 
 const INACTIVITY_MS = 3 * 60 * 60 * 1000; // 3 hours
 
@@ -21,19 +22,21 @@ export function buildExpiredRoomsWhere(now: Date = new Date()) {
  */
 export async function cleanupRoomImmediately(roomId: string): Promise<boolean> {
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    const deletedCode = await prisma.$transaction(async (tx) => {
       const existing = await tx.room.findUnique({
         where: { id: roomId },
-        select: { id: true },
+        select: { id: true, code: true },
       });
-      if (!existing) return false;
+      if (!existing) return null;
       await tx.room.delete({ where: { id: roomId } });
-      return true;
+      return existing.code;
     });
-    if (result) {
-      console.log(`[Cleanup] Immediately deleted room ${roomId} and cascaded records.`);
+    if (deletedCode) {
+      console.log(`[Cleanup] Immediately deleted room ${roomId} (${deletedCode}) and cascaded records.`);
+      void purgeRoomChatInCloudflare(deletedCode);
+      return true;
     }
-    return result;
+    return false;
   } catch (err) {
     console.error(`[Cleanup] Failed immediate delete for room ${roomId}:`, err);
     return false;
@@ -67,11 +70,19 @@ export async function cleanupIfFinishedAndEmpty(roomId: string): Promise<boolean
  */
 export async function cleanupExpiredRooms(now: Date = new Date()): Promise<number> {
   try {
-    const res = await prisma.room.deleteMany({
-      where: buildExpiredRoomsWhere(now),
+    const where = buildExpiredRoomsWhere(now);
+    const expiredRooms = await prisma.room.findMany({
+      where,
+      select: { code: true },
     });
+    if (expiredRooms.length === 0) return 0;
+
+    const res = await prisma.room.deleteMany({ where });
     if (res.count > 0) {
       console.log(`[Cleanup] Purged ${res.count} expired/inactive room(s).`);
+      void Promise.allSettled(
+        expiredRooms.map((r) => purgeRoomChatInCloudflare(r.code))
+      );
     }
     return res.count;
   } catch (err) {

@@ -1,6 +1,18 @@
+import type { ChatChannel } from "./chatRules";
+
 export type GameTypeCode = "BUNKER" | "MAFIA" | "EMPIRE";
 export type RoomStatusCode = "LOBBY" | "IN_PROGRESS" | "FINISHED";
 export type PlayModeCode = "ONLINE" | "IN_PERSON" | "PASS_AND_PLAY";
+
+export interface RoomChatConfig {
+  workerUrl: string;
+  token: string;
+  readableChannels: ChatChannel[];
+  writableChannels: ChatChannel[];
+  voiceChannel: ChatChannel | null;
+  defaultChannel: ChatChannel;
+  phaseNotice: string | null;
+}
 export type GameSubModeCode =
   | "BUNKER_CLASSIC"
   | "BUNKER_HARDCORE"
@@ -195,4 +207,5 @@ export interface RoomStatePayload {
   bunker: BunkerPublicState | null;
   mafia: MafiaPublicState | null;
   empire: EmpirePublicState | null;
+  chat: RoomChatConfig | null;
 }

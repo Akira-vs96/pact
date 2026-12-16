@@ -11,6 +11,7 @@ import { MafiaGame } from "@/components/games/MafiaGame";
 import { EmpireGame } from "@/components/games/EmpireGame";
 import { saveRoomSession, useRoomSocket } from "@/hooks/useRoomSocket";
 import { unlockAudioAndSpeech } from "@/lib/voiceNarrator";
+import { OnlineChatPanel } from "@/components/chat/OnlineChatPanel";
 
 export function RoomClient() {
   const params = useParams<{ code: string }>();
@@ -303,7 +304,16 @@ export function RoomClient() {
         </div>
       )}
 
-      <main className={`flex-1 w-full mx-auto px-4 py-5 ${tvMode ? "max-w-6xl" : "max-w-5xl"}`}>
+      <div
+        className={`flex-1 w-full mx-auto px-4 py-5 flex gap-5 ${
+          tvMode
+            ? "max-w-6xl"
+            : state?.room.playModeCode === "ONLINE" && state.chat
+              ? "max-w-7xl"
+              : "max-w-5xl"
+        }`}
+      >
+        <main className="flex-1 min-w-0">
         {/* Pass & Play Player Switcher Bar */}
         {isPassAndPlayGame && state && (
           <div className="pact-surface rounded-2xl p-3 mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -424,7 +434,16 @@ export function RoomClient() {
             onCloseRoom={handleCloseRoom}
           />
         )}
-      </main>
+        </main>
+
+        {state && state.room.playModeCode === "ONLINE" && state.chat && (
+          <OnlineChatPanel
+            roomCode={state.room.code}
+            myPlayerId={state.me.id}
+            chatConfig={state.chat}
+          />
+        )}
+      </div>
 
       <RulesModal
         open={rulesOpen}

@@ -10,6 +10,7 @@ import type {
 import { tallyBunkerVotes } from "./engines/bunkerEngine";
 import { getEmpireWordsPerPlayer } from "./engines/empireEngine";
 import { getDefaultMafiaConfig, getRequiredMafiaNightSteps } from "./engines/mafiaEngine";
+import { buildChatAuthForPlayer } from "./chatService";
 
 /**
  * Builds a strict, per-player sanitized state payload.
@@ -383,6 +384,19 @@ export async function buildPlayerRoomState(
     isConnected: p.isConnected,
   });
 
+  const chat = buildChatAuthForPlayer({
+    roomCode: room.code,
+    playerId: effectivePlayer.id,
+    nickname: effectivePlayer.nickname,
+    avatarColor: effectivePlayer.avatarColor,
+    playModeCode: room.playModeCode,
+    gameTypeCode: room.gameTypeCode,
+    statusCode: room.statusCode,
+    phaseCode: gs?.phaseCode ?? null,
+    isAlive: effectivePlayer.isAlive,
+    mafiaRoleCode: mafia?.myRole?.code ?? null,
+  });
+
   return {
     room: {
       id: room.id,
@@ -441,5 +455,6 @@ export async function buildPlayerRoomState(
     bunker,
     mafia,
     empire,
+    chat,
   };
 }

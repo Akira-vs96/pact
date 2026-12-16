@@ -14,3 +14,7 @@ services:
         sync: false
       - key: SESSION_SECRET
         generateValue: true
+      - key: CLOUDFLARE_CHAT_URL
+        sync: false
+      - key: CLOUDFLARE_CHAT_SECRET
+        sync: false
