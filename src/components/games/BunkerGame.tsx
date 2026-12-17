@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { BunkerCardView, RoomStatePayload } from "@/lib/types";
 import { CountdownTimer } from "@/components/CountdownTimer";
+import { BUNKER_BOARD_IMAGES, getBunkerCategoryImage } from "@/lib/bunkerCardArt";
 
 interface BunkerGameProps {
   state: RoomStatePayload;
@@ -129,27 +130,35 @@ export function BunkerGame({
 
       {/* Hardcore Round Event Highlight */}
       {latestEvent && (
-        <section className="pact-surface rounded-3xl p-5 border-2 space-y-2" style={{ borderColor: "var(--accent)" }}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide" style={{ color: "var(--accent)" }}>
-              <Zap className="w-4 h-4" />
-              <span>Событие в бункере • Раунд {latestEvent.roundNumber}</span>
-              {latestEvent.isAdult && (
-                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
-                  18+
-                </span>
+        <section className="pact-surface rounded-3xl p-5 border-2 space-y-3" style={{ borderColor: "var(--accent)" }}>
+          <div className="h-28 sm:h-32 w-full rounded-2xl overflow-hidden relative border border-white/10">
+            <img
+              src={BUNKER_BOARD_IMAGES.EVENT}
+              alt="Событие в бункере"
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
+            <div className="absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide" style={{ color: "var(--accent)" }}>
+                <Zap className="w-4 h-4" />
+                <span>Событие в бункере • Раунд {latestEvent.roundNumber}</span>
+                {latestEvent.isAdult && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
+                    18+
+                  </span>
+                )}
+              </div>
+              {olderEvents.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setEventsExpanded((v) => !v)}
+                  className="text-xs font-semibold inline-flex items-center gap-1 opacity-90 hover:opacity-100 cursor-pointer"
+                >
+                  <span>История ({olderEvents.length})</span>
+                  {eventsExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
               )}
             </div>
-            {olderEvents.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setEventsExpanded((v) => !v)}
-                className="text-xs font-semibold inline-flex items-center gap-1 opacity-80 hover:opacity-100 cursor-pointer"
-              >
-                <span>История ({olderEvents.length})</span>
-                {eventsExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              </button>
-            )}
           </div>
           <h3 className="font-display text-base sm:text-lg font-bold">{latestEvent.title}</h3>
           <p className="text-sm leading-relaxed" style={{ color: "var(--text-muted)" }}>
@@ -177,10 +186,18 @@ export function BunkerGame({
       {/* Catastrophe & Bunker Dossier */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {bunker.catastrophe && (
-          <div className="pact-surface rounded-3xl p-5 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide" style={{ color: "var(--accent)" }}>
-              <ShieldAlert className="w-4 h-4" />
-              <span>Катастрофа снаружи</span>
+          <div className="pact-surface rounded-3xl p-5 space-y-3">
+            <div className="h-32 w-full rounded-2xl overflow-hidden relative border border-white/10">
+              <img
+                src={BUNKER_BOARD_IMAGES.CATASTROPHE}
+                alt={bunker.catastrophe.title}
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+              <div className="absolute bottom-2.5 left-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wide" style={{ color: "var(--accent)" }}>
+                <ShieldAlert className="w-4 h-4" />
+                <span>Катастрофа снаружи</span>
+              </div>
             </div>
             <h2 className="font-display text-lg font-bold">{bunker.catastrophe.title}</h2>
             <p className="text-sm leading-relaxed" style={{ color: "var(--text-muted)" }}>
@@ -193,14 +210,22 @@ export function BunkerGame({
         )}
 
         {bunker.facility && (
-          <div className="pact-surface rounded-3xl p-5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase tracking-wide" style={{ color: "var(--accent-secondary)" }}>
-                Параметры убежища
-              </span>
-              <span className="text-xs font-bold pact-well px-2.5 py-1 rounded-lg">
-                {bunker.facility.areaSqm} м² • Еды на {bunker.facility.foodMonths} мес.
-              </span>
+          <div className="pact-surface rounded-3xl p-5 space-y-3">
+            <div className="h-32 w-full rounded-2xl overflow-hidden relative border border-white/10">
+              <img
+                src={BUNKER_BOARD_IMAGES.FACILITY}
+                alt={bunker.facility.title}
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+              <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wide" style={{ color: "var(--accent-secondary)" }}>
+                  Параметры убежища
+                </span>
+                <span className="text-xs font-bold bg-black/65 backdrop-blur-xs px-2.5 py-1 rounded-lg border border-white/10">
+                  {bunker.facility.areaSqm} м² • Еды на {bunker.facility.foodMonths} мес.
+                </span>
+              </div>
             </div>
             <h2 className="font-display text-lg font-bold">{bunker.facility.title}</h2>
             <p className="text-sm leading-relaxed" style={{ color: "var(--text-muted)" }}>
@@ -403,19 +428,28 @@ export function BunkerGame({
                   }`}
                   style={canReveal ? { borderColor: "var(--accent)" } : undefined}
                 >
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-[11px] font-bold uppercase" style={{ color: "var(--accent)" }}>
+                  <div className="space-y-2.5">
+                    <div className="h-24 w-full rounded-xl overflow-hidden relative border border-white/10 bg-black/40">
+                      <img
+                        src={getBunkerCategoryImage(card.categoryCode)}
+                        alt={card.categoryLabel}
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+                      <span
+                        className="absolute bottom-2 left-2.5 text-[11px] font-bold uppercase tracking-wide"
+                        style={{ color: "var(--accent)" }}
+                      >
                         {card.categoryLabel}
                       </span>
                       {card.isRevealed && (
-                        <span className="text-[11px] font-semibold text-emerald-400 inline-flex items-center gap-1">
+                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/65 text-[10px] font-semibold text-emerald-400 inline-flex items-center gap-1 border border-emerald-500/30">
                           <Eye className="w-3 h-3" /> Вскрыта
                         </span>
                       )}
                     </div>
                     <div className="font-bold text-sm">{card.title}</div>
-                    <p className="text-xs mt-1 leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                    <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
                       {card.detail}
                     </p>
                   </div>
@@ -514,6 +548,11 @@ export function BunkerGame({
       {specialCard && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="pact-surface w-full max-w-md rounded-3xl p-6 space-y-4">
+            <img
+              src={getBunkerCategoryImage(specialCard.categoryCode)}
+              alt={specialCard.categoryLabel}
+              className="h-32 w-full rounded-2xl object-cover border border-white/10"
+            />
             <h3 className="font-display text-lg font-bold">{specialCard.title}</h3>
             <p className="text-sm" style={{ color: "var(--text-muted)" }}>
               {specialCard.detail}

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#08060e"/>
+      <stop offset="100%" stop-color="#130916"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#a855f7" stop-opacity="0.32"/>
+      <stop offset="55%" stop-color="#e11d48" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#05070a" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#a855f7" stroke-width="0.6" stroke-opacity="0.10"/>
+    </pattern>
+    <filter id="blurGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    
+  </defs>
+  <rect width="800" height="500" fill="url(#bg)"/>
+  <rect width="800" height="500" fill="url(#grid)"/>
+  <rect width="800" height="500" fill="url(#glow)"/>
+  
+  <!-- Corridor perspective lines -->
+  <g stroke="#a855f7" stroke-opacity="0.25" stroke-width="2" fill="none">
+    <polygon points="0,0 260,130 260,370 0,500" fill="#0b0812"/>
+    <polygon points="800,0 540,130 540,370 800,500" fill="#0b0812"/>
+    <rect x="260" y="130" width="280" height="240" fill="#06040a"/>
+  </g>
+  <!-- Flickering bulb light cone -->
+  <polygon points="400,135 280,440 520,440" fill="#c084fc" fill-opacity="0.10"/>
+  <circle cx="400" cy="138" r="10" fill="#e9d5ff" filter="url(#blurGlow)"/>
+  <!-- Looming silhouette -->
+  <g fill="#050308" stroke="#e11d48" stroke-opacity="0.45" stroke-width="1.5">
+    <circle cx="400" cy="245" r="24"/>
+    <path d="M 352 370 Q 355 285 400 285 Q 445 285 448 370 Z"/>
+  </g>
+  <!-- Glowing eyes -->
+  <circle cx="391" cy="243" r="2.5" fill="#fb7185" filter="url(#blurGlow)"/>
+  <circle cx="409" cy="243" r="2.5" fill="#fb7185" filter="url(#blurGlow)"/>
+
+  <!-- Tactical dossier frame & corner reticles -->
+  <rect x="14" y="14" width="772" height="472" rx="14" fill="none" stroke="#a855f7" stroke-opacity="0.22" stroke-width="1.5"/>
+  <path d="M 28 52 L 28 28 L 52 28 M 748 28 L 772 28 L 772 52 M 28 448 L 28 472 L 52 472 M 748 472 L 772 472 L 772 448" fill="none" stroke="#a855f7" stroke-width="2.5" stroke-opacity="0.65" stroke-linecap="round"/>
+</svg>

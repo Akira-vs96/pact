@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#140807"/>
+      <stop offset="100%" stop-color="#1f0c0a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0.32"/>
+      <stop offset="55%" stop-color="#ef4444" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#05070a" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#f97316" stroke-width="0.6" stroke-opacity="0.10"/>
+    </pattern>
+    <filter id="blurGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    
+  </defs>
+  <rect width="800" height="500" fill="url(#bg)"/>
+  <rect width="800" height="500" fill="url(#grid)"/>
+  <rect width="800" height="500" fill="url(#glow)"/>
+  
+  <circle cx="400" cy="275" r="175" fill="#ef4444" fill-opacity="0.16" filter="url(#blurGlow)"/>
+  <!-- Ruined city skyline -->
+  <path d="M 0 500 L 0 330 L 65 330 L 75 265 L 125 280 L 135 350 L 195 350 L 210 215 L 265 235 L 275 340 L 340 340 L 365 245 L 415 260 L 425 355 L 495 355 L 515 205 L 570 225 L 585 335 L 655 335 L 675 270 L 730 285 L 740 345 L 800 345 L 800 500 Z"
+        fill="#0b0607" stroke="#f97316" stroke-opacity="0.35" stroke-width="2"/>
+  <!-- Radiation emblem in sky -->
+  <g transform="translate(400,165)" fill="#fb923c" fill-opacity="0.45">
+    <circle cx="0" cy="0" r="14"/>
+    <path d="M -18 -31 L -48 -82 A 95 95 0 0 1 48 -82 L 18 -31 A 36 36 0 0 0 -18 -31 Z"/>
+    <path d="M -18 -31 L -48 -82 A 95 95 0 0 1 48 -82 L 18 -31 A 36 36 0 0 0 -18 -31 Z" transform="rotate(120)"/>
+    <path d="M -18 -31 L -48 -82 A 95 95 0 0 1 48 -82 L 18 -31 A 36 36 0 0 0 -18 -31 Z" transform="rotate(240)"/>
+  </g>
+
+  <!-- Tactical dossier frame & corner reticles -->
+  <rect x="14" y="14" width="772" height="472" rx="14" fill="none" stroke="#f97316" stroke-opacity="0.22" stroke-width="1.5"/>
+  <path d="M 28 52 L 28 28 L 52 28 M 748 28 L 772 28 L 772 52 M 28 448 L 28 472 L 52 472 M 748 472 L 772 472 L 772 448" fill="none" stroke="#f97316" stroke-width="2.5" stroke-opacity="0.65" stroke-linecap="round"/>
+</svg>
