@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { shuffleArray } from "./helpers";
 
+export const MAFIA_VOTE_DURATION_SEC = 60;
+
 export const NIGHT_ACTIVE_ROLES = [
   "MAFIA",
   "DON",
@@ -389,7 +391,7 @@ export async function advanceMafiaPhase(roomId: string, roundTimerSec: number) {
       where: { roomId },
       data: {
         phaseCode: "MAFIA_VOTE",
-        phaseEndsAt: new Date(Date.now() + 45 * 1000),
+        phaseEndsAt: new Date(Date.now() + MAFIA_VOTE_DURATION_SEC * 1000),
       },
     });
   } else if (gs.phaseCode === "MAFIA_VOTE") {
@@ -436,10 +438,22 @@ export async function castMafiaVote(
   roomId: string,
   voterId: string,
   targetPlayerId: string
-) {
-  const gs = await prisma.gameState.findUnique({ where: { roomId } });
+): Promise<{ resolved: boolean; expired: boolean }> {
+  const [gs, room] = await Promise.all([
+    prisma.gameState.findUnique({ where: { roomId } }),
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+  ]);
   if (!gs || gs.phaseCode !== "MAFIA_VOTE") {
     throw new Error("Сейчас не фаза дневного голосования.");
+  }
+
+  if (
+    room?.playModeCode !== "PASS_AND_PLAY" &&
+    gs.phaseEndsAt &&
+    Date.now() > gs.phaseEndsAt.getTime()
+  ) {
+    await resolveMafiaDayVote(roomId);
+    return { resolved: true, expired: true };
   }
 
   const voter = await prisma.sessionPlayer.findUnique({ where: { id: voterId } });
@@ -476,12 +490,15 @@ export async function castMafiaVote(
 
   if (voteCount >= aliveCount) {
     await resolveMafiaDayVote(roomId);
+    return { resolved: true, expired: false };
   }
+
+  return { resolved: false, expired: false };
 }
 
 export async function resolveMafiaDayVote(roomId: string) {
   const gs = await prisma.gameState.findUnique({ where: { roomId } });
-  if (!gs) return;
+  if (!gs || gs.phaseCode !== "MAFIA_VOTE") return;
 
   const votes = await prisma.vote.findMany({
     where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 },

@@ -141,13 +141,24 @@ export function useLiveVoice({
           method: "POST",
           headers: {
             Authorization: `Bearer ${chatConfig.token}`,
-            "Content-Type": "application/json",
           },
-          body: JSON.stringify({}),
         }
       );
       if (!sessionRes.ok) {
-        throw new Error("Не удалось создать голосовой канал Cloudflare Calls.");
+        const errText = await sessionRes.text().catch(() => "");
+        let detail = errText;
+        try {
+          const parsed = JSON.parse(errText) as { error?: string; errorDescription?: string };
+          detail = parsed.errorDescription ?? parsed.error ?? errText;
+        } catch {
+          // use raw text
+        }
+        console.error("[LiveVoice] sessions/new failed:", sessionRes.status, detail);
+        throw new Error(
+          detail
+            ? `Не удалось создать голосовой канал Cloudflare Calls: ${detail}`
+            : "Не удалось создать голосовой канал Cloudflare Calls."
+        );
       }
       const { sessionId } = (await sessionRes.json()) as CallsNewSessionRes;
       sessionIdRef.current = sessionId;
@@ -183,7 +194,20 @@ export function useLiveVoice({
       );
 
       if (!tracksRes.ok) {
-        throw new Error("Не удалось подключить микрофон к голосовому каналу.");
+        const errText = await tracksRes.text().catch(() => "");
+        let detail = errText;
+        try {
+          const parsed = JSON.parse(errText) as { error?: string; errorDescription?: string };
+          detail = parsed.errorDescription ?? parsed.error ?? errText;
+        } catch {
+          // use raw text
+        }
+        console.error("[LiveVoice] tracks/new failed:", tracksRes.status, detail);
+        throw new Error(
+          detail
+            ? `Не удалось подключить микрофон к голосовому каналу: ${detail}`
+            : "Не удалось подключить микрофон к голосовому каналу."
+        );
       }
       const tracksData = (await tracksRes.json()) as CallsTracksRes;
       if (tracksData.sessionDescription) {
@@ -322,8 +346,24 @@ export function useLiveVoice({
         }
       );
 
-      if (!pullRes.ok) return;
+      if (!pullRes.ok) {
+        for (const t of tracksToPull) {
+          subscribedKeysRef.current.delete(`${t.sessionId}:${t.trackName}`);
+        }
+        return;
+      }
       const pullData = (await pullRes.json()) as CallsTracksRes;
+      if (Array.isArray(pullData.tracks)) {
+        for (const resTrack of pullData.tracks) {
+          if (resTrack.errorCode && resTrack.trackName) {
+            for (const t of tracksToPull) {
+              if (t.trackName === resTrack.trackName) {
+                subscribedKeysRef.current.delete(`${t.sessionId}:${t.trackName}`);
+              }
+            }
+          }
+        }
+      }
       if (pullData.requiresImmediateRenegotiation && pullData.sessionDescription) {
         await pc.setRemoteDescription(pullData.sessionDescription);
         const answer = await pc.createAnswer();

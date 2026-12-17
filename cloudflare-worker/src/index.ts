@@ -741,14 +741,17 @@ export default {
 
       const upstreamUrl = `https://rtc.live.cloudflare.com/v1/apps/${env.CALLS_APP_ID}${callsSubPath}`;
       const bodyText = request.method === "GET" ? undefined : await request.text();
+      const shouldSendBody =
+        Boolean(bodyText && bodyText.trim().length > 0) &&
+        !(callsSubPath === "/sessions/new" && bodyText?.trim() === "{}");
 
       const upstreamRes = await fetch(upstreamUrl, {
         method: request.method,
         headers: {
           Authorization: `Bearer ${env.CALLS_APP_SECRET}`,
-          "Content-Type": "application/json",
+          ...(shouldSendBody ? { "Content-Type": "application/json" } : {}),
         },
-        body: bodyText,
+        ...(shouldSendBody ? { body: bodyText } : {}),
       });
 
       const resText = await upstreamRes.text();

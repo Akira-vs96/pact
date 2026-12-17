@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ShieldAlert,
   Sparkles,
@@ -47,6 +47,24 @@ export function BunkerGame({
   const [specialCard, setSpecialCard] = useState<BunkerCardView | null>(null);
   const [specialTargetId, setSpecialTargetId] = useState<string>("");
   const [eventsExpanded, setEventsExpanded] = useState(false);
+  const [voteExpired, setVoteExpired] = useState(false);
+
+  const isPassAndPlay = state.room.playModeCode === "PASS_AND_PLAY";
+  const isVotingPhase =
+    gs?.phaseCode === "BUNKER_VOTE" || gs?.phaseCode === "BUNKER_TIEBREAK";
+
+  useEffect(() => {
+    if (!isVotingPhase || isPassAndPlay || !gs?.phaseEndsAt) {
+      setVoteExpired(false);
+      return;
+    }
+    const check = () => {
+      setVoteExpired(Date.now() > new Date(gs.phaseEndsAt!).getTime());
+    };
+    check();
+    const id = setInterval(check, 500);
+    return () => clearInterval(id);
+  }, [isVotingPhase, isPassAndPlay, gs?.phaseEndsAt]);
 
   if (!bunker || !gs) return null;
 
@@ -264,32 +282,42 @@ export function BunkerGame({
               Вы изгнаны и наблюдаете за голосованием.
             </p>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {alivePlayers
-                .filter((p) => p.id !== me.id)
-                .filter((p) =>
-                  gs.phaseCode === "BUNKER_TIEBREAK"
-                    ? bunker.tieCandidates.includes(p.id)
-                    : true
-                )
-                .map((candidate) => {
-                  const selected = bunker.myVoteTargetId === candidate.id;
-                  return (
-                    <button
-                      key={candidate.id}
-                      type="button"
-                      onClick={() =>
-                        onAction({ action: "bunker:vote", targetPlayerId: candidate.id })
-                      }
-                      className={`p-4 rounded-2xl border text-left font-bold flex items-center justify-between transition cursor-pointer ${
-                        selected ? "pact-btn-primary border-transparent" : "pact-well"
-                      }`}
-                    >
-                      <span>{candidate.nickname}</span>
-                      {selected && <CheckCircle2 className="w-5 h-5" />}
-                    </button>
-                  );
-                })}
+            <div className="space-y-3">
+              {!isPassAndPlay && (
+                <p className="text-xs font-semibold" style={{ color: voteExpired ? "#fb7185" : "var(--text-muted)" }}>
+                  {voteExpired
+                    ? "Время голосования вышло — подводим итоги..."
+                    : "На голосование даётся 1 минута. После истечения времени голос нельзя будет отдать."}
+                </p>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {alivePlayers
+                  .filter((p) => p.id !== me.id)
+                  .filter((p) =>
+                    gs.phaseCode === "BUNKER_TIEBREAK"
+                      ? bunker.tieCandidates.includes(p.id)
+                      : true
+                  )
+                  .map((candidate) => {
+                    const selected = bunker.myVoteTargetId === candidate.id;
+                    return (
+                      <button
+                        key={candidate.id}
+                        type="button"
+                        disabled={voteExpired}
+                        onClick={() =>
+                          onAction({ action: "bunker:vote", targetPlayerId: candidate.id })
+                        }
+                        className={`p-4 rounded-2xl border text-left font-bold flex items-center justify-between transition ${
+                          selected ? "pact-btn-primary border-transparent" : "pact-well"
+                        } ${voteExpired ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+                      >
+                        <span>{candidate.nickname}</span>
+                        {selected && <CheckCircle2 className="w-5 h-5" />}
+                      </button>
+                    );
+                  })}
+              </div>
             </div>
           )}
         </section>

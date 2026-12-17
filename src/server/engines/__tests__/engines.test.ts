@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { evaluateBunkerSurvival, resolveBunkerSlots, tallyBunkerVotes } from "../bunkerEngine";
+import {
+  BUNKER_VOTE_DURATION_SEC,
+  evaluateBunkerSurvival,
+  resolveBunkerSlots,
+  tallyBunkerVotes,
+} from "../bunkerEngine";
 import {
   checkMafiaWinCondition,
   getDefaultMafiaConfig,
   getRequiredMafiaNightSteps,
+  MAFIA_VOTE_DURATION_SEC,
   resolveMafiaNightActions,
   resolveMafiaNightNextPassViewerId,
 } from "../mafiaEngine";
@@ -201,5 +207,10 @@ describe("Auto-Cleanup TTL", () => {
     expect(where.OR[1]).toEqual({
       lastActivityAt: { lt: new Date("2026-12-16T09:00:00Z") },
     });
+  });
+
+  it("enforces 60-second voting deadlines for Mafia and Bunker", () => {
+    expect(MAFIA_VOTE_DURATION_SEC).toBe(60);
+    expect(BUNKER_VOTE_DURATION_SEC).toBe(60);
   });
 });

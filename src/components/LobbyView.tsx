@@ -22,6 +22,7 @@ import {
   Timer,
 } from "lucide-react";
 import type { GameTypeCode, PlayModeCode, RoomStatePayload } from "@/lib/types";
+import { getMafiaRoleImage } from "@/lib/mafiaRoleArt";
 
 interface LobbyViewProps {
   state: RoomStatePayload;
@@ -698,18 +699,25 @@ export function LobbyView({
                     className="pact-surface rounded-xl p-3 flex flex-col justify-between gap-2"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-1.5 text-xs font-bold">
-                          <span>{role.title}</span>
-                          {role.isAdult && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
-                              18+
-                            </span>
-                          )}
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <img
+                          src={getMafiaRoleImage(role.code)}
+                          alt={role.title}
+                          className="w-12 h-16 rounded-lg object-cover border border-white/10 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs font-bold flex-wrap">
+                            <span>{role.title}</span>
+                            {role.isAdult && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
+                                18+
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] mt-1 leading-snug" style={{ color: "var(--text-muted)" }}>
+                            {role.description}
+                          </p>
                         </div>
-                        <p className="text-[11px] mt-1 leading-snug" style={{ color: "var(--text-muted)" }}>
-                          {role.description}
-                        </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {isHost && (

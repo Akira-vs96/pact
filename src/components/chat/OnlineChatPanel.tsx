@@ -37,6 +37,7 @@ function RemoteAudioPlayer({ stream }: { stream: MediaStream }) {
   useEffect(() => {
     if (ref.current) {
       ref.current.srcObject = stream;
+      void ref.current.play().catch(() => {});
     }
   }, [stream]);
   return <audio ref={ref} autoPlay playsInline className="hidden" />;

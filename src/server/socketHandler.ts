@@ -6,7 +6,9 @@ import { cleanupIfFinishedAndEmpty, cleanupRoomImmediately } from "./cleanup";
 import { buildPlayerRoomState } from "./stateProjection";
 import {
   beginBunkerRevealPhase,
+  BUNKER_VOTE_DURATION_SEC,
   castBunkerVote,
+  resolveBunkerVote,
   revealBunkerCard,
   startBunkerGame,
   useBunkerSpecialCard,
@@ -14,7 +16,9 @@ import {
 import {
   advanceMafiaPhase,
   castMafiaVote,
+  MAFIA_VOTE_DURATION_SEC,
   nominateMafiaPlayer,
+  resolveMafiaDayVote,
   resolveMafiaNightNextPassViewerId,
   startMafiaGame,
   submitMafiaNightAction,
@@ -164,6 +168,47 @@ function scheduleEmpireRewatchHide(io: SocketIOServer, roomId: string) {
       console.error("[EmpireTimer] rewatch hide error:", err);
     }
   }, 5000);
+  roomTimers.set(roomId, t);
+}
+
+function scheduleVoteDeadline(
+  io: SocketIOServer,
+  roomId: string,
+  expectedPhase: "MAFIA_VOTE" | "BUNKER_VOTE" | "BUNKER_TIEBREAK",
+  expectedRound: number,
+  roundTimerSec: number,
+  durationMs: number
+) {
+  clearRoomTimer(roomId);
+  const t = setTimeout(async () => {
+    try {
+      const gs = await prisma.gameState.findUnique({ where: { roomId } });
+      if (!gs || gs.phaseCode !== expectedPhase || gs.roundNumber !== expectedRound) {
+        return;
+      }
+
+      if (expectedPhase === "MAFIA_VOTE") {
+        await resolveMafiaDayVote(roomId);
+        await broadcastRoomState(io, roomId);
+        return;
+      }
+
+      const res = await resolveBunkerVote(roomId, roundTimerSec);
+      await broadcastRoomState(io, roomId);
+      if (res.nextPhaseCode === "BUNKER_TIEBREAK") {
+        scheduleVoteDeadline(
+          io,
+          roomId,
+          "BUNKER_TIEBREAK",
+          expectedRound,
+          roundTimerSec,
+          BUNKER_VOTE_DURATION_SEC * 1000
+        );
+      }
+    } catch (err) {
+      console.error("[VoteTimer] auto-resolve error:", err);
+    }
+  }, Math.max(1000, durationMs));
   roomTimers.set(roomId, t);
 }
 
@@ -604,6 +649,28 @@ export function registerSocketHandlers(io: SocketIOServer) {
             String(payload.playerCardId ?? ""),
             room.roundTimerSec
           );
+          const gsAfter = await prisma.gameState.findUnique({
+            where: { roomId: room.id },
+            select: { phaseCode: true, roundNumber: true, phaseEndsAt: true },
+          });
+          if (
+            room.playModeCode !== "PASS_AND_PLAY" &&
+            (gsAfter?.phaseCode === "BUNKER_VOTE" || gsAfter?.phaseCode === "BUNKER_TIEBREAK")
+          ) {
+            const ms = gsAfter.phaseEndsAt
+              ? Math.max(1000, gsAfter.phaseEndsAt.getTime() - Date.now())
+              : BUNKER_VOTE_DURATION_SEC * 1000;
+            scheduleVoteDeadline(
+              io,
+              room.id,
+              gsAfter.phaseCode,
+              gsAfter.roundNumber,
+              room.roundTimerSec,
+              ms
+            );
+          } else {
+            clearRoomTimer(room.id);
+          }
         } else if (action === "bunker:use-special") {
           await useBunkerSpecialCard(
             room.id,
@@ -618,18 +685,83 @@ export function registerSocketHandlers(io: SocketIOServer) {
             String(payload.targetPlayerId ?? ""),
             room.roundTimerSec
           );
-          if (res.eliminatedNickname) {
+          if (res.expired) {
+            note = "Время голосования вышло — итоги подведены.";
+          } else if (res.eliminatedNickname) {
             note = `Изгнан: ${res.eliminatedNickname}`;
+          }
+          const gsAfter = await prisma.gameState.findUnique({
+            where: { roomId: room.id },
+            select: { phaseCode: true, roundNumber: true, phaseEndsAt: true },
+          });
+          if (
+            room.playModeCode !== "PASS_AND_PLAY" &&
+            (gsAfter?.phaseCode === "BUNKER_VOTE" || gsAfter?.phaseCode === "BUNKER_TIEBREAK")
+          ) {
+            const ms = gsAfter.phaseEndsAt
+              ? Math.max(1000, gsAfter.phaseEndsAt.getTime() - Date.now())
+              : BUNKER_VOTE_DURATION_SEC * 1000;
+            scheduleVoteDeadline(
+              io,
+              room.id,
+              gsAfter.phaseCode,
+              gsAfter.roundNumber,
+              room.roundTimerSec,
+              ms
+            );
+          } else {
+            clearRoomTimer(room.id);
           }
         }
         // MAFIA ACTIONS
         else if (action === "mafia:next-phase") {
           if (room.hostPlayerId !== meta.playerId) throw new Error("Только хост может переключать фазу.");
           await advanceMafiaPhase(room.id, room.roundTimerSec);
+          const gsAfter = await prisma.gameState.findUnique({
+            where: { roomId: room.id },
+            select: { phaseCode: true, roundNumber: true, phaseEndsAt: true },
+          });
+          if (room.playModeCode !== "PASS_AND_PLAY" && gsAfter?.phaseCode === "MAFIA_VOTE") {
+            const ms = gsAfter.phaseEndsAt
+              ? Math.max(1000, gsAfter.phaseEndsAt.getTime() - Date.now())
+              : MAFIA_VOTE_DURATION_SEC * 1000;
+            scheduleVoteDeadline(
+              io,
+              room.id,
+              "MAFIA_VOTE",
+              gsAfter.roundNumber,
+              room.roundTimerSec,
+              ms
+            );
+          } else {
+            clearRoomTimer(room.id);
+          }
         } else if (action === "mafia:nominate") {
           await nominateMafiaPlayer(room.id, actorId, String(payload.targetPlayerId ?? ""));
         } else if (action === "mafia:vote") {
-          await castMafiaVote(room.id, actorId, String(payload.targetPlayerId ?? ""));
+          const res = await castMafiaVote(room.id, actorId, String(payload.targetPlayerId ?? ""));
+          if (res.expired) {
+            note = "Время голосования вышло — итоги подведены.";
+          }
+          const gsAfter = await prisma.gameState.findUnique({
+            where: { roomId: room.id },
+            select: { phaseCode: true, roundNumber: true, phaseEndsAt: true },
+          });
+          if (room.playModeCode !== "PASS_AND_PLAY" && gsAfter?.phaseCode === "MAFIA_VOTE") {
+            const ms = gsAfter.phaseEndsAt
+              ? Math.max(1000, gsAfter.phaseEndsAt.getTime() - Date.now())
+              : MAFIA_VOTE_DURATION_SEC * 1000;
+            scheduleVoteDeadline(
+              io,
+              room.id,
+              "MAFIA_VOTE",
+              gsAfter.roundNumber,
+              room.roundTimerSec,
+              ms
+            );
+          } else {
+            clearRoomTimer(room.id);
+          }
         } else if (action === "mafia:night-action") {
           await submitMafiaNightAction(room.id, actorId, String(payload.targetPlayerId ?? ""));
         } else if (action === "mafia:night-sleep") {

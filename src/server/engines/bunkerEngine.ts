@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { shuffleArray } from "./helpers";
 
+export const BUNKER_VOTE_DURATION_SEC = 60;
+
 export interface BunkerTallyResult {
   eliminatedPlayerId: string | null;
   tiedCandidateIds: string[];
@@ -291,7 +293,7 @@ export async function revealBunkerCard(
       data: {
         phaseCode: "BUNKER_VOTE",
         activePlayerId: null,
-        phaseEndsAt: new Date(Date.now() + 45 * 1000),
+        phaseEndsAt: new Date(Date.now() + BUNKER_VOTE_DURATION_SEC * 1000),
       },
     });
   }
@@ -453,68 +455,49 @@ export async function useBunkerSpecialCard(
   }
 }
 
-export async function castBunkerVote(
+export async function resolveBunkerVote(
   roomId: string,
-  voterId: string,
-  targetPlayerId: string,
   roundTimerSec: number
-): Promise<{ eliminatedNickname: string | null; phaseChanged: boolean }> {
+): Promise<{
+  eliminatedNickname: string | null;
+  phaseChanged: boolean;
+  nextPhaseCode: string | null;
+}> {
   const gs = await prisma.gameState.findUnique({ where: { roomId } });
   if (!gs || (gs.phaseCode !== "BUNKER_VOTE" && gs.phaseCode !== "BUNKER_TIEBREAK")) {
-    throw new Error("Сейчас не время голосования.");
-  }
-
-  const voter = await prisma.sessionPlayer.findUnique({ where: { id: voterId } });
-  const target = await prisma.sessionPlayer.findUnique({ where: { id: targetPlayerId } });
-  if (!voter || !voter.isAlive || !target || !target.isAlive || voterId === targetPlayerId) {
-    throw new Error("Некорректный выбор цели для голосования.");
+    return { eliminatedNickname: null, phaseChanged: false, nextPhaseCode: null };
   }
 
   const voteStage = gs.phaseCode === "BUNKER_TIEBREAK" ? 2 : 1;
-
-  if (voteStage === 2) {
-    const stage1Votes = await prisma.vote.findMany({
-      where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 },
-    });
-    const stage1Tally = tallyBunkerVotes(stage1Votes);
-    if (!stage1Tally.tiedCandidateIds.includes(targetPlayerId)) {
-      throw new Error("В переголосовании можно выбирать только среди спорных кандидатов.");
-    }
-  }
-
-  await prisma.vote.upsert({
-    where: {
-      roomId_roundNumber_voteStage_voterPlayerId: {
-        roomId,
-        roundNumber: gs.roundNumber,
-        voteStage,
-        voterPlayerId: voterId,
-      },
-    },
-    update: { targetPlayerId },
-    create: {
-      roomId,
-      roundNumber: gs.roundNumber,
-      voteStage,
-      voterPlayerId: voterId,
-      targetPlayerId,
-    },
-  });
-
   const alivePlayers = await prisma.sessionPlayer.findMany({
     where: { roomId, isAlive: true },
     orderBy: { seatOrder: "asc" },
   });
-
   const currentVotes = await prisma.vote.findMany({
     where: { roomId, roundNumber: gs.roundNumber, voteStage },
   });
 
-  if (currentVotes.length < alivePlayers.length) {
-    return { eliminatedNickname: null, phaseChanged: false };
+  if (currentVotes.length === 0) {
+    const nextRound = gs.roundNumber + 1;
+    await prisma.gameState.update({
+      where: { roomId },
+      data: {
+        phaseCode: "BUNKER_REVEAL",
+        roundNumber: nextRound,
+        activePlayerId: alivePlayers[0]?.id ?? null,
+        phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
+        winnerSummary: "Время голосования вышло — никто не проголосовал, все остались за столом.",
+      },
+    });
+
+    const room = await prisma.room.findUnique({ where: { id: roomId } });
+    if (room && room.subModeCode === "BUNKER_HARDCORE") {
+      await triggerBunkerEvent(roomId, nextRound, room.allowAdult);
+    }
+
+    return { eliminatedNickname: null, phaseChanged: true, nextPhaseCode: "BUNKER_REVEAL" };
   }
 
-  // All alive players voted -> resolve
   const tally = tallyBunkerVotes(currentVotes);
 
   if (tally.tiedCandidateIds.length > 1 && voteStage === 1) {
@@ -522,10 +505,10 @@ export async function castBunkerVote(
       where: { roomId },
       data: {
         phaseCode: "BUNKER_TIEBREAK",
-        phaseEndsAt: new Date(Date.now() + 30 * 1000),
+        phaseEndsAt: new Date(Date.now() + BUNKER_VOTE_DURATION_SEC * 1000),
       },
     });
-    return { eliminatedNickname: null, phaseChanged: true };
+    return { eliminatedNickname: null, phaseChanged: true, nextPhaseCode: "BUNKER_TIEBREAK" };
   }
 
   // Eliminate top candidate (or first tied if second tiebreak still tied)
@@ -570,7 +553,11 @@ export async function castBunkerVote(
         winnerSummary: verdict.summary,
       },
     });
-    return { eliminatedNickname: eliminated.nickname, phaseChanged: true };
+    return {
+      eliminatedNickname: eliminated.nickname,
+      phaseChanged: true,
+      nextPhaseCode: "BUNKER_RESULT",
+    };
   }
 
   // Next round
@@ -591,5 +578,93 @@ export async function castBunkerVote(
     await triggerBunkerEvent(roomId, nextRound, room.allowAdult);
   }
 
-  return { eliminatedNickname: eliminated.nickname, phaseChanged: true };
+  return {
+    eliminatedNickname: eliminated.nickname,
+    phaseChanged: true,
+    nextPhaseCode: "BUNKER_REVEAL",
+  };
+}
+
+export async function castBunkerVote(
+  roomId: string,
+  voterId: string,
+  targetPlayerId: string,
+  roundTimerSec: number
+): Promise<{ eliminatedNickname: string | null; phaseChanged: boolean; expired?: boolean }> {
+  const [gs, room] = await Promise.all([
+    prisma.gameState.findUnique({ where: { roomId } }),
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+  ]);
+  if (!gs || (gs.phaseCode !== "BUNKER_VOTE" && gs.phaseCode !== "BUNKER_TIEBREAK")) {
+    throw new Error("Сейчас не время голосования.");
+  }
+
+  if (
+    room?.playModeCode !== "PASS_AND_PLAY" &&
+    gs.phaseEndsAt &&
+    Date.now() > gs.phaseEndsAt.getTime()
+  ) {
+    const res = await resolveBunkerVote(roomId, roundTimerSec);
+    return {
+      eliminatedNickname: res.eliminatedNickname,
+      phaseChanged: res.phaseChanged,
+      expired: true,
+    };
+  }
+
+  const voter = await prisma.sessionPlayer.findUnique({ where: { id: voterId } });
+  const target = await prisma.sessionPlayer.findUnique({ where: { id: targetPlayerId } });
+  if (!voter || !voter.isAlive || !target || !target.isAlive || voterId === targetPlayerId) {
+    throw new Error("Некорректный выбор цели для голосования.");
+  }
+
+  const voteStage = gs.phaseCode === "BUNKER_TIEBREAK" ? 2 : 1;
+
+  if (voteStage === 2) {
+    const stage1Votes = await prisma.vote.findMany({
+      where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 },
+    });
+    const stage1Tally = tallyBunkerVotes(stage1Votes);
+    if (!stage1Tally.tiedCandidateIds.includes(targetPlayerId)) {
+      throw new Error("В переголосовании можно выбирать только среди спорных кандидатов.");
+    }
+  }
+
+  await prisma.vote.upsert({
+    where: {
+      roomId_roundNumber_voteStage_voterPlayerId: {
+        roomId,
+        roundNumber: gs.roundNumber,
+        voteStage,
+        voterPlayerId: voterId,
+      },
+    },
+    update: { targetPlayerId },
+    create: {
+      roomId,
+      roundNumber: gs.roundNumber,
+      voteStage,
+      voterPlayerId: voterId,
+      targetPlayerId,
+    },
+  });
+
+  const aliveCount = await prisma.sessionPlayer.count({
+    where: { roomId, isAlive: true },
+  });
+
+  const voteCount = await prisma.vote.count({
+    where: { roomId, roundNumber: gs.roundNumber, voteStage },
+  });
+
+  if (voteCount < aliveCount) {
+    return { eliminatedNickname: null, phaseChanged: false, expired: false };
+  }
+
+  const res = await resolveBunkerVote(roomId, roundTimerSec);
+  return {
+    eliminatedNickname: res.eliminatedNickname,
+    phaseChanged: res.phaseChanged,
+    expired: false,
+  };
 }

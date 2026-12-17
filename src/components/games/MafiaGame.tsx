@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { RoomStatePayload } from "@/lib/types";
 import { CountdownTimer } from "@/components/CountdownTimer";
+import { getMafiaRoleImage, MAFIA_CARD_BACK_IMAGE } from "@/lib/mafiaRoleArt";
 import {
   type MafiaTrackKey,
   type NarrationPlaybackState,
@@ -151,6 +152,20 @@ export function MafiaGame({
   const [speechRate, setSpeechRate] = useState(1.0);
   const [volume, setVolume] = useState(0.9);
   const [playbackState, setPlaybackState] = useState<NarrationPlaybackState>("idle");
+  const [voteExpired, setVoteExpired] = useState(false);
+
+  useEffect(() => {
+    if (gs?.phaseCode !== "MAFIA_VOTE" || isPassAndPlay || !gs?.phaseEndsAt) {
+      setVoteExpired(false);
+      return;
+    }
+    const check = () => {
+      setVoteExpired(Date.now() > new Date(gs.phaseEndsAt!).getTime());
+    };
+    check();
+    const id = setInterval(check, 500);
+    return () => clearInterval(id);
+  }, [gs?.phaseCode, isPassAndPlay, gs?.phaseEndsAt]);
 
   useEffect(() => {
     return subscribeNarrationState(setPlaybackState);
@@ -408,44 +423,53 @@ export function MafiaGame({
       {/* Hold-to-Peek Secret Role Card (hidden on TV Main Screen and public PASS_AND_PLAY Morning) */}
       {!tvMode && !isPublicMorningPass && (
         <section className="pact-surface rounded-3xl p-5">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
-                Ваша тайная роль (нажмите, чтобы подсмотреть)
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start gap-4 min-w-0">
+              <div className="w-20 sm:w-24 aspect-[2/3] rounded-2xl overflow-hidden border border-white/15 shadow-lg shrink-0 bg-black/40">
+                <img
+                  src={peeking ? getMafiaRoleImage(mafia.myRole?.code) : MAFIA_CARD_BACK_IMAGE}
+                  alt={peeking ? (mafia.myRole?.title ?? "Карта роли") : "Рубашка карты"}
+                  className="w-full h-full object-cover transition-all duration-300"
+                />
               </div>
-              {peeking && mafia.myRole ? (
-                <div className="mt-2 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-display text-xl font-extrabold" style={{ color: "var(--accent)" }}>
-                      {mafia.myRole.title}
-                    </span>
-                    {mafia.myRole.isAdult && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300">
-                        18+
+              <div className="min-w-0">
+                <div className="text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
+                  Ваша тайная роль (нажмите, чтобы подсмотреть)
+                </div>
+                {peeking && mafia.myRole ? (
+                  <div className="mt-2 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-display text-xl font-extrabold" style={{ color: "var(--accent)" }}>
+                        {mafia.myRole.title}
                       </span>
+                      {mafia.myRole.isAdult && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300">
+                          18+
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                      {mafia.myRole.description}
+                    </p>
+                    {mafia.mafiaAllies.length > 0 && (
+                      <p className="text-xs font-semibold text-rose-400 pt-1">
+                        Союзники:{" "}
+                        {mafia.mafiaAllies.map((a) => `${a.nickname} (${a.roleTitle})`).join(", ")}
+                      </p>
+                    )}
+                    {isPassAndPlay && mafia.myNightActionResult && (
+                      <div className="mt-3 rounded-xl px-3.5 py-2.5 text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 shrink-0" />
+                        <span>Ночное уведомление: {mafia.myNightActionResult}</span>
+                      </div>
                     )}
                   </div>
-                  <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                    {mafia.myRole.description}
-                  </p>
-                  {mafia.mafiaAllies.length > 0 && (
-                    <p className="text-xs font-semibold text-rose-400 pt-1">
-                      Союзники:{" "}
-                      {mafia.mafiaAllies.map((a) => `${a.nickname} (${a.roleTitle})`).join(", ")}
-                    </p>
-                  )}
-                  {isPassAndPlay && mafia.myNightActionResult && (
-                    <div className="mt-3 rounded-xl px-3.5 py-2.5 text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <span>Ночное уведомление: {mafia.myNightActionResult}</span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="font-display text-lg font-bold mt-1 opacity-60">
-                  ••••••••••••
-                </div>
-              )}
+                ) : (
+                  <div className="font-display text-lg font-bold mt-1 opacity-60">
+                    ••••••••••••
+                  </div>
+                )}
+              </div>
             </div>
 
             <button
@@ -573,7 +597,11 @@ export function MafiaGame({
 
             {morningCheckStep === "reveal" && (
               <>
-                <ShieldCheck className="w-10 h-10 mx-auto text-emerald-400" />
+                <img
+                  src={getMafiaRoleImage(mafia.myRole?.code)}
+                  alt={mafia.myRole?.title ?? "Роль"}
+                  className="w-28 aspect-[2/3] mx-auto rounded-2xl object-cover border border-white/15 shadow-lg"
+                />
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
                     Игрок: {state.actingPlayer.nickname}
@@ -699,23 +727,33 @@ export function MafiaGame({
           ) : !me.isAlive ? (
             <p className="text-sm text-rose-400">Мёртвые игроки не голосуют.</p>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {voteCandidates.map((p) => {
-                const selected = mafia.myVoteTargetId === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => onAction({ action: "mafia:vote", targetPlayerId: p.id })}
-                    className={`p-4 rounded-2xl border flex items-center justify-between text-sm font-bold cursor-pointer ${
-                      selected ? "pact-btn-primary border-transparent" : "pact-well"
-                    }`}
-                  >
-                    <span>{p.nickname}</span>
-                    {selected && <span className="text-xs">Ваш голос</span>}
-                  </button>
-                );
-              })}
+            <div className="space-y-3">
+              {!isPassAndPlay && (
+                <p className="text-xs font-semibold" style={{ color: voteExpired ? "#fb7185" : "var(--text-muted)" }}>
+                  {voteExpired
+                    ? "Время голосования вышло — подводим итоги..."
+                    : "На голосование даётся 1 минута. После истечения времени голос нельзя будет отдать."}
+                </p>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {voteCandidates.map((p) => {
+                  const selected = mafia.myVoteTargetId === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={voteExpired}
+                      onClick={() => onAction({ action: "mafia:vote", targetPlayerId: p.id })}
+                      className={`p-4 rounded-2xl border flex items-center justify-between text-sm font-bold ${
+                        selected ? "pact-btn-primary border-transparent" : "pact-well"
+                      } ${voteExpired ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+                    >
+                      <span>{p.nickname}</span>
+                      {selected && <span className="text-xs">Ваш голос</span>}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </section>
