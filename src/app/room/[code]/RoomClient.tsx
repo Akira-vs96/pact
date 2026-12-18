@@ -25,6 +25,7 @@ export function RoomClient() {
     setError,
     closedMessage,
     needsJoin,
+    markRoomClosed,
     connectWithToken,
     emitWithAck,
   } = useRoomSocket(code);
@@ -436,11 +437,12 @@ export function RoomClient() {
         )}
         </main>
 
-        {state && state.room.playModeCode === "ONLINE" && state.chat && (
+        {!needsJoin && !closedMessage && state && state.room.playModeCode === "ONLINE" && state.chat && (
           <OnlineChatPanel
             roomCode={state.room.code}
             myPlayerId={state.me.id}
             chatConfig={state.chat}
+            onRoomClosed={markRoomClosed}
           />
         )}
       </div>

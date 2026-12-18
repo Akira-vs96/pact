@@ -274,9 +274,16 @@ export class ChatRoomDO extends DurableObject<Env> {
     }
 
     if (url.pathname === "/close-all" && request.method === "POST") {
+      const closedFrame = JSON.stringify({
+        type: "room:closed",
+        message: "Хост закрыл комнату. Все данные сессии удалены.",
+      });
       for (const ws of this.ctx.getWebSockets()) {
         try {
-          ws.close(1000, "Room purged");
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(closedFrame);
+          }
+          ws.close(4010, "Room closed");
         } catch {
           // ignore
         }

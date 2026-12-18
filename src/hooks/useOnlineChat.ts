@@ -33,7 +33,8 @@ export interface VoicePeerItem {
 export function useOnlineChat(
   roomCode: string,
   chatConfig: RoomChatConfig | null,
-  isPanelOpen: boolean
+  isPanelOpen: boolean,
+  onRoomClosed?: (message: string) => void
 ) {
   const [messagesByChannel, setMessagesByChannel] = useState<
     Record<ChatChannel, ChatMessageItem[]>
@@ -50,6 +51,11 @@ export function useOnlineChat(
   const wsRef = useRef<WebSocket | null>(null);
   const panelOpenRef = useRef(isPanelOpen);
   const configRef = useRef(chatConfig);
+  const onRoomClosedRef = useRef(onRoomClosed);
+
+  useEffect(() => {
+    onRoomClosedRef.current = onRoomClosed;
+  }, [onRoomClosed]);
 
   useEffect(() => {
     panelOpenRef.current = isPanelOpen;
@@ -156,10 +162,18 @@ export function useOnlineChat(
         try {
           const data = JSON.parse(event.data) as {
             type?: string;
-            message?: ChatMessageItem;
+            message?: ChatMessageItem | string;
             peers?: VoicePeerItem[];
           };
-          if (data.type === "chat:message" && data.message) {
+          if (data.type === "room:closed") {
+            closed = true;
+            const text =
+              typeof data.message === "string" && data.message.trim()
+                ? data.message
+                : "Хост закрыл комнату. Все данные сессии удалены.";
+            onRoomClosedRef.current?.(text);
+            ws.close();
+          } else if (data.type === "chat:message" && data.message && typeof data.message === "object") {
             appendMessage(data.message);
             if (!panelOpenRef.current) {
               setUnreadCount((c) => c + 1);
@@ -172,11 +186,16 @@ export function useOnlineChat(
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         setWsConnected(false);
         if (pingTimer) {
           clearInterval(pingTimer);
           pingTimer = null;
+        }
+        if (event.code === 4010) {
+          closed = true;
+          onRoomClosedRef.current?.("Хост закрыл комнату. Все данные сессии удалены.");
+          return;
         }
         if (!closed) {
           reconnectTimer = setTimeout(connect, 2000);

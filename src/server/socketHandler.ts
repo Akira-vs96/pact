@@ -239,7 +239,7 @@ const settingsSchema = z.object({
 
 export function registerSocketHandlers(io: SocketIOServer) {
   io.on("connection", (socket: Socket) => {
-    socket.on("room:rejoin", async (rawPayload, ack?: (res: { ok: boolean; error?: string }) => void) => {
+    socket.on("room:rejoin", async (rawPayload, ack?: (res: { ok: boolean; error?: string; roomClosed?: boolean }) => void) => {
       try {
         const parsed = joinSchema.safeParse(rawPayload);
         if (!parsed.success) {
@@ -256,6 +256,18 @@ export function registerSocketHandlers(io: SocketIOServer) {
         });
 
         if (!player) {
+          const existingRoom = await prisma.room.findUnique({
+            where: { code },
+            select: { id: true },
+          });
+          if (!existingRoom) {
+            ack?.({
+              ok: false,
+              roomClosed: true,
+              error: "Хост закрыл комнату. Все данные сессии удалены.",
+            });
+            return;
+          }
           ack?.({ ok: false, error: "Сессия не найдена или комната уже закрыта." });
           return;
         }

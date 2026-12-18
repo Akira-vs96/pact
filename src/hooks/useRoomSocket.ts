@@ -35,6 +35,22 @@ export function useRoomSocket(code: string) {
   const [needsJoin, setNeedsJoin] = useState(false);
   const socketRef = useRef<Socket | null>(null);
 
+  const markRoomClosed = useCallback(
+    (message?: string) => {
+      clearRoomSession(code);
+      setState(null);
+      setNeedsJoin(false);
+      setError(null);
+      setClosedMessage(message ?? "Комната закрыта.");
+      if (socketRef.current) {
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      setIsConnected(false);
+    },
+    [code]
+  );
+
   const connectWithToken = useCallback(
     (token: string) => {
       if (socketRef.current) {
@@ -54,8 +70,11 @@ export function useRoomSocket(code: string) {
         socket.emit(
           "room:rejoin",
           { code: code.toUpperCase(), sessionToken: token },
-          (res: { ok: boolean; error?: string }) => {
-            if (!res?.ok) {
+          (res: { ok: boolean; error?: string; roomClosed?: boolean }) => {
+            if (res?.roomClosed) {
+              markRoomClosed(res.error ?? "Хост закрыл комнату. Все данные сессии удалены.");
+            } else if (!res?.ok) {
+              setState(null);
               setNeedsJoin(true);
               setError(res?.error ?? "Не удалось войти в комнату.");
             } else {
@@ -82,11 +101,10 @@ export function useRoomSocket(code: string) {
       });
 
       socket.on("room:closed", (data: { message?: string }) => {
-        clearRoomSession(code);
-        setClosedMessage(data?.message ?? "Комната закрыта.");
+        markRoomClosed(data?.message ?? "Комната закрыта.");
       });
     },
-    [code]
+    [code, markRoomClosed]
   );
 
   useEffect(() => {
@@ -139,6 +157,7 @@ export function useRoomSocket(code: string) {
     setError,
     closedMessage,
     needsJoin,
+    markRoomClosed,
     connectWithToken,
     emitWithAck,
   };

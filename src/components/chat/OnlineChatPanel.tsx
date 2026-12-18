@@ -24,6 +24,7 @@ interface OnlineChatPanelProps {
   roomCode: string;
   myPlayerId: string;
   chatConfig: RoomChatConfig;
+  onRoomClosed?: (message: string) => void;
 }
 
 const CHANNEL_LABELS: Record<ChatChannel, string> = {
@@ -52,6 +53,7 @@ export function OnlineChatPanel({
   roomCode,
   myPlayerId,
   chatConfig,
+  onRoomClosed,
 }: OnlineChatPanelProps) {
   const [desktopOpen, setDesktopOpen] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -81,7 +83,7 @@ export function OnlineChatPanel({
     sendText,
     sendVoiceNote,
     sendVoiceWsState,
-  } = useOnlineChat(roomCode, chatConfig, isAnyOpen);
+  } = useOnlineChat(roomCode, chatConfig, isAnyOpen, onRoomClosed);
 
   const {
     joined: voiceJoined,
