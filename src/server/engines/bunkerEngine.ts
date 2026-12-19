@@ -548,12 +548,13 @@ export async function useBunkerSpecialCard(
           orderBy: { utilityScore: "desc" },
         });
         const bestHealthy = healthyCandidates[0];
-        if (bestHealthy) {
-          await tx.bunkerPlayerCard.update({
-            where: { id: existingHealth.id },
-            data: { cardId: bestHealthy.id, isRevealed: true },
-          });
+        if (!bestHealthy) {
+          throw new Error("В колоде не осталось свободных карт здоровья.");
         }
+        await tx.bunkerPlayerCard.update({
+          where: { id: existingHealth.id },
+          data: { cardId: bestHealthy.id, isRevealed: true },
+        });
       }
     } else if (effect === "FORCE_REVEAL_HEALTH") {
       if (!targetPlayerId) {
@@ -562,12 +563,13 @@ export async function useBunkerSpecialCard(
       const targetHealth = await tx.bunkerPlayerCard.findFirst({
         where: { roomId, playerId: targetPlayerId, card: { categoryCode: "HEALTH" } },
       });
-      if (targetHealth) {
-        await tx.bunkerPlayerCard.update({
-          where: { id: targetHealth.id },
-          data: { isRevealed: true },
-        });
+      if (!targetHealth || targetHealth.isRevealed) {
+        throw new Error("Здоровье этого игрока уже вскрыто.");
       }
+      await tx.bunkerPlayerCard.update({
+        where: { id: targetHealth.id },
+        data: { isRevealed: true },
+      });
     } else if (effect === "FORCE_REVEAL_ANY") {
       if (!targetPlayerId) {
         throw new Error("Выберите игрока для вскрытия карты.");
@@ -580,13 +582,14 @@ export async function useBunkerSpecialCard(
           card: { categoryCode: { not: "SPECIAL_ACTION" } },
         },
       });
-      if (hiddenCards.length > 0) {
-        const picked = hiddenCards[Math.floor(Math.random() * hiddenCards.length)];
-        await tx.bunkerPlayerCard.update({
-          where: { id: picked.id },
-          data: { isRevealed: true },
-        });
+      if (hiddenCards.length === 0) {
+        throw new Error("У этого игрока уже вскрыты все характеристики.");
       }
+      const picked = hiddenCards[Math.floor(Math.random() * hiddenCards.length)];
+      await tx.bunkerPlayerCard.update({
+        where: { id: picked.id },
+        data: { isRevealed: true },
+      });
     } else if (effect === "CHANGE_CATASTROPHE") {
       const gs = await tx.gameState.findUnique({ where: { roomId } });
       const allCats = await tx.bunkerCatastrophe.findMany({
@@ -875,5 +878,260 @@ export async function castBunkerVote(
     eliminatedNickname: res.eliminatedNickname,
     phaseChanged: res.phaseChanged,
     expired: false,
+  };
+}
+
+/**
+ * Pure helper to keep Bunker slots strictly valid after an in-game kick.
+ */
+export function recalculateBunkerSlotsOnKick(
+  remainingTotalPlayers: number,
+  currentSlots: number
+): number {
+  if (remainingTotalPlayers <= 1) return 1;
+  if (currentSlots >= remainingTotalPlayers) {
+    return Math.max(1, remainingTotalPlayers - 1);
+  }
+  return currentSlots;
+}
+
+/**
+ * AFK auto-action: reveals the active player's mandatory (round 1 PROFESSION) or first hidden card.
+ */
+export async function autoRevealBunkerCard(
+  roomId: string,
+  expectedRound: number,
+  expectedActivePlayerId: string,
+  roundTimerSec: number
+): Promise<{ revealed: boolean; nextPhaseCode: string | null }> {
+  const gs = await prisma.gameState.findUnique({ where: { roomId } });
+  if (
+    !gs ||
+    gs.phaseCode !== "BUNKER_REVEAL" ||
+    gs.roundNumber !== expectedRound ||
+    gs.activePlayerId !== expectedActivePlayerId
+  ) {
+    return { revealed: false, nextPhaseCode: gs?.phaseCode ?? null };
+  }
+
+  const hiddenCards = await prisma.bunkerPlayerCard.findMany({
+    where: {
+      roomId,
+      playerId: expectedActivePlayerId,
+      isRevealed: false,
+      card: { categoryCode: { not: "SPECIAL_ACTION" } },
+    },
+    include: { card: { include: { category: true } } },
+    orderBy: { card: { category: { sortOrder: "asc" } } },
+  });
+
+  if (hiddenCards.length === 0) {
+    return { revealed: false, nextPhaseCode: gs.phaseCode };
+  }
+
+  const targetCard =
+    (gs.roundNumber === 1
+      ? hiddenCards.find((c) => c.card.categoryCode === "PROFESSION")
+      : undefined) ?? hiddenCards[0];
+
+  await revealBunkerCard(roomId, expectedActivePlayerId, targetCard.id, roundTimerSec);
+  const after = await prisma.gameState.findUnique({
+    where: { roomId },
+    select: { phaseCode: true },
+  });
+  return { revealed: true, nextPhaseCode: after?.phaseCode ?? null };
+}
+
+/**
+ * Safely removes a player kicked by the host during an active Bunker match.
+ */
+export async function handleBunkerPlayerKicked(
+  roomId: string,
+  targetPlayerId: string,
+  roundTimerSec: number
+): Promise<{ phaseChanged: boolean; nextPhaseCode: string | null; note: string }> {
+  const [gs, target] = await Promise.all([
+    prisma.gameState.findUnique({ where: { roomId } }),
+    prisma.sessionPlayer.findUnique({ where: { id: targetPlayerId } }),
+  ]);
+
+  if (!target) {
+    return {
+      phaseChanged: false,
+      nextPhaseCode: gs?.phaseCode ?? null,
+      note: "Игрок уже покинул комнату.",
+    };
+  }
+
+  const wasActive = gs?.activePlayerId === targetPlayerId;
+  await prisma.sessionPlayer.delete({ where: { id: targetPlayerId } });
+
+  if (!gs || gs.phaseCode === "BUNKER_RESULT") {
+    return {
+      phaseChanged: false,
+      nextPhaseCode: gs?.phaseCode ?? null,
+      note: `Игрок ${target.nickname} исключён хостом.`,
+    };
+  }
+
+  const allPlayers = await prisma.sessionPlayer.findMany({
+    where: { roomId },
+    orderBy: { seatOrder: "asc" },
+  });
+  const alivePlayers = allPlayers.filter((p) => p.isAlive);
+
+  const currentSlots = gs.bunkerSlotsTotal ?? resolveBunkerSlots(allPlayers.length);
+  const slotsTotal = recalculateBunkerSlotsOnKick(allPlayers.length, currentSlots);
+
+  if (slotsTotal !== gs.bunkerSlotsTotal) {
+    await prisma.gameState.update({
+      where: { roomId },
+      data: { bunkerSlotsTotal: slotsTotal },
+    });
+  }
+
+  if (alivePlayers.length <= slotsTotal || alivePlayers.length < 2) {
+    if (alivePlayers.length === 0) {
+      const summary = "Все участники покинули бункер. Партия завершена.";
+      await prisma.room.update({ where: { id: roomId }, data: { statusCode: "FINISHED" } });
+      await prisma.gameState.update({
+        where: { roomId },
+        data: {
+          phaseCode: "BUNKER_RESULT",
+          activePlayerId: null,
+          phaseEndsAt: null,
+          winnerSummary: summary,
+        },
+      });
+      return { phaseChanged: true, nextPhaseCode: "BUNKER_RESULT", note: summary };
+    }
+
+    const survivorCards = await prisma.bunkerPlayerCard.findMany({
+      where: { roomId, playerId: { in: alivePlayers.map((p) => p.id) } },
+      include: { card: true },
+    });
+    const utilitySum = survivorCards.reduce((sum, c) => sum + c.card.utilityScore, 0);
+    const cat = gs.bunkerCatastropheId
+      ? await prisma.bunkerCatastrophe.findUnique({ where: { id: gs.bunkerCatastropheId } })
+      : null;
+    const verdict = evaluateBunkerSurvival(
+      utilitySum,
+      alivePlayers.length,
+      cat?.severity ?? 15
+    );
+    const summary = `Игрок ${target.nickname} исключён хостом. ${verdict.summary}`;
+
+    await prisma.room.update({ where: { id: roomId }, data: { statusCode: "FINISHED" } });
+    await prisma.gameState.update({
+      where: { roomId },
+      data: {
+        phaseCode: "BUNKER_RESULT",
+        activePlayerId: null,
+        phaseEndsAt: null,
+        winnerSummary: summary,
+      },
+    });
+    return { phaseChanged: true, nextPhaseCode: "BUNKER_RESULT", note: summary };
+  }
+
+  const baseNote = `Игрок ${target.nickname} исключён хостом.`;
+
+  if (gs.phaseCode === "BUNKER_REVEAL" && wasActive) {
+    const nextPlayerId = await findNextRevealPlayerId(roomId, alivePlayers, gs.roundNumber);
+    if (nextPlayerId) {
+      await prisma.gameState.update({
+        where: { roomId },
+        data: {
+          activePlayerId: nextPlayerId,
+          phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
+          winnerSummary: `${baseNote} Ход перешёл к следующему игроку.`,
+        },
+      });
+      return {
+        phaseChanged: false,
+        nextPhaseCode: "BUNKER_REVEAL",
+        note: `${baseNote} Ход перешёл к следующему игроку.`,
+      };
+    }
+
+    const votingRound = isBunkerVotingRound(gs.roundNumber, allPlayers.length, slotsTotal);
+    if (!votingRound) {
+      const nextRound = gs.roundNumber + 1;
+      const nextRoundFirstPlayer = await findNextRevealPlayerId(roomId, alivePlayers, nextRound);
+      if (nextRoundFirstPlayer) {
+        await prisma.gameState.update({
+          where: { roomId },
+          data: {
+            phaseCode: "BUNKER_REVEAL",
+            roundNumber: nextRound,
+            activePlayerId: nextRoundFirstPlayer,
+            phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
+            winnerSummary: `${baseNote} Раунд ${gs.roundNumber} завершён без голосования — начинается раунд ${nextRound}.`,
+          },
+        });
+        const room = await prisma.room.findUnique({ where: { id: roomId } });
+        if (room && room.subModeCode === "BUNKER_HARDCORE") {
+          await triggerBunkerEvent(roomId, nextRound, room.allowAdult);
+        }
+        return {
+          phaseChanged: true,
+          nextPhaseCode: "BUNKER_REVEAL",
+          note: `${baseNote} Переход к раунду ${nextRound}.`,
+        };
+      }
+    }
+
+    await prisma.gameState.update({
+      where: { roomId },
+      data: {
+        phaseCode: "BUNKER_VOTE",
+        activePlayerId: null,
+        phaseEndsAt: new Date(Date.now() + BUNKER_VOTE_DURATION_SEC * 1000),
+        winnerSummary: `${baseNote} Переходим к голосованию.`,
+      },
+    });
+    return {
+      phaseChanged: true,
+      nextPhaseCode: "BUNKER_VOTE",
+      note: `${baseNote} Переходим к голосованию.`,
+    };
+  }
+
+  if (gs.phaseCode === "BUNKER_VOTE" || gs.phaseCode === "BUNKER_TIEBREAK") {
+    const voteStage = gs.phaseCode === "BUNKER_TIEBREAK" ? 2 : 1;
+    if (gs.phaseCode === "BUNKER_TIEBREAK") {
+      const stage1Votes = await prisma.vote.findMany({
+        where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 },
+      });
+      const stage1Tally = tallyBunkerVotes(stage1Votes);
+      if (stage1Tally.tiedCandidateIds.length <= 1) {
+        const res = await resolveBunkerVote(roomId, roundTimerSec);
+        return {
+          phaseChanged: res.phaseChanged,
+          nextPhaseCode: res.nextPhaseCode,
+          note: `${baseNote} Переголосование завершено.`,
+        };
+      }
+    }
+
+    const voteCount = await prisma.vote.count({
+      where: { roomId, roundNumber: gs.roundNumber, voteStage },
+    });
+    if (voteCount >= alivePlayers.length && alivePlayers.length > 0) {
+      const res = await resolveBunkerVote(roomId, roundTimerSec);
+      return {
+        phaseChanged: res.phaseChanged,
+        nextPhaseCode: res.nextPhaseCode,
+        note: res.eliminatedNickname
+          ? `${baseNote} Изгнан: ${res.eliminatedNickname}.`
+          : `${baseNote} Голосование пересчитано.`,
+      };
+    }
+  }
+
+  return {
+    phaseChanged: false,
+    nextPhaseCode: gs.phaseCode,
+    note: baseNote,
   };
 }

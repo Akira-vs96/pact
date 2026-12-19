@@ -531,6 +531,11 @@ export function BunkerGame({
                           style={{ backgroundColor: p.avatarColor }}
                         />
                         <span className={!p.isAlive ? "line-through" : ""}>{p.nickname}</span>
+                        {!isPassAndPlay && p.connectionStatus !== "online" && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-500/25 text-slate-300">
+                            {p.connectionStatus === "reconnecting" ? "Переподкл." : "Оффлайн"}
+                          </span>
+                        )}
                       </div>
                     </td>
                     {matrixCategories.map((cat) => {

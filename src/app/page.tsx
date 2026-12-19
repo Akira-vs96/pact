@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ShieldAlert, Moon, Crown, Sparkles, ArrowRight, Users } from "lucide-react";
+import { ShieldAlert, Moon, Crown, Sparkles, ArrowRight, Users, X } from "lucide-react";
 import { TopBar } from "@/components/TopBar";
 import { RulesModal } from "@/components/RulesModal";
-import { saveRoomSession } from "@/hooks/useRoomSocket";
+import { getOrCreateClientId, saveRoomSession } from "@/hooks/useRoomSocket";
 import type { GameTypeCode } from "@/lib/types";
 
 const GAMES: {
@@ -54,6 +54,15 @@ export default function HomePage() {
   const [selectedGame, setSelectedGame] = useState<GameTypeCode>("BUNKER");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [kickedBanner, setKickedBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    const msg = sessionStorage.getItem("pact_kicked_notice");
+    if (msg) {
+      sessionStorage.removeItem("pact_kicked_notice");
+      setKickedBanner(msg);
+    }
+  }, []);
 
   const handleCodeChange = (index: number, raw: string) => {
     const clean = raw.toUpperCase().replace(/[^A-Z]/g, "");
@@ -109,7 +118,10 @@ export default function HomePage() {
       const res = await fetch(`/api/rooms/${code}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ nickname: nickname.trim() }),
+        body: JSON.stringify({
+          nickname: nickname.trim(),
+          clientId: getOrCreateClientId(),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -162,6 +174,19 @@ export default function HomePage() {
       <TopBar onOpenRules={() => setRulesOpen(true)} />
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 py-6 sm:py-10 flex flex-col gap-8">
+        {kickedBanner && (
+          <div className="rounded-2xl px-4 py-3.5 text-sm font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/35 flex items-center justify-between gap-3">
+            <span>{kickedBanner}</span>
+            <button
+              type="button"
+              onClick={() => setKickedBanner(null)}
+              className="p-1 rounded-lg hover:bg-rose-500/20 cursor-pointer shrink-0"
+              aria-label="Закрыть уведомление"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         {/* Hero + Direct Entry Split */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Brand Statement */}

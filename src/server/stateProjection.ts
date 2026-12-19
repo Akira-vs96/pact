@@ -11,6 +11,7 @@ import { getBunkerRoundPlan, isBunkerVotingRound, tallyBunkerVotes } from "./eng
 import { getEmpireWordsPerPlayer } from "./engines/empireEngine";
 import { getDefaultMafiaConfig, getRequiredMafiaNightSteps } from "./engines/mafiaEngine";
 import { buildChatAuthForPlayer } from "./chatService";
+import { getPlayerConnectionStatus } from "./roomPresence";
 
 /**
  * Builds a strict, per-player sanitized state payload.
@@ -256,6 +257,22 @@ export async function buildPlayerRoomState(
         : a.actionType !== "INFO" && a.actionType !== "SLEEP"
     ).length;
 
+    const mafiaAllyTargets =
+      isViewerMafia && gs.phaseCode === "MAFIA_NIGHT" && room.playModeCode !== "PASS_AND_PLAY"
+        ? nightActions
+            .filter((a) => {
+              if (a.actionType !== "KILL") return false;
+              const actorRole = roles.find((r) => r.playerId === a.actorPlayerId)?.roleCode;
+              return actorRole === "MAFIA" || actorRole === "DON";
+            })
+            .map((a) => ({
+              actorId: a.actorPlayerId,
+              actorNickname: room.players.find((pl) => pl.id === a.actorPlayerId)?.nickname ?? "Мафия",
+              targetId: a.targetPlayerId,
+              targetNickname: room.players.find((pl) => pl.id === a.targetPlayerId)?.nickname ?? "Игрок",
+            }))
+        : [];
+
     mafia = {
       myRole: myRoleRow
         ? {
@@ -267,6 +284,7 @@ export async function buildPlayerRoomState(
           }
         : null,
       mafiaAllies,
+      mafiaAllyTargets,
       roleCounts: mafiaConfig,
       nominations: nominations.map((n) => ({
         nomineeId: n.nomineePlayerId,
@@ -381,15 +399,25 @@ export async function buildPlayerRoomState(
     };
   }
 
-  const mapPlayer = (p: (typeof room.players)[number]) => ({
-    id: p.id,
-    nickname: p.nickname,
-    avatarColor: p.avatarColor,
-    seatOrder: p.seatOrder,
-    isHost: p.isHost,
-    isAlive: p.isAlive,
-    isConnected: p.isConnected,
-  });
+  const hostPlayerRow = room.players.find((p) => p.id === room.hostPlayerId) ?? me;
+  const hostConnectionStatus = getPlayerConnectionStatus(hostPlayerRow);
+
+  const mapPlayer = (p: (typeof room.players)[number]) => {
+    const connectionStatus =
+      room.playModeCode === "PASS_AND_PLAY"
+        ? hostConnectionStatus
+        : getPlayerConnectionStatus(p);
+    return {
+      id: p.id,
+      nickname: p.nickname,
+      avatarColor: p.avatarColor,
+      seatOrder: p.seatOrder,
+      isHost: p.isHost,
+      isAlive: p.isAlive,
+      isConnected: connectionStatus !== "offline",
+      connectionStatus,
+    };
+  };
 
   const chat = buildChatAuthForPlayer({
     roomCode: room.code,

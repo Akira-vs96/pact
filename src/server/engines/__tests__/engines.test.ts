@@ -4,6 +4,7 @@ import {
   evaluateBunkerSurvival,
   getBunkerRoundPlan,
   isBunkerVotingRound,
+  recalculateBunkerSlotsOnKick,
   resolveBunkerSlots,
   tallyBunkerVotes,
 } from "../bunkerEngine";
@@ -18,8 +19,19 @@ import {
 import {
   absorbEmpireAllegiance,
   getEmpireWordsPerPlayer,
+  reassignEmpireVassalsOnKick,
   selectEmpireBotWords,
 } from "../empireEngine";
+import {
+  banPlayerFromRoom,
+  clearPlayerPresence,
+  clearRoomPresence,
+  getPlayerConnectionStatus,
+  isBannedFromRoom,
+  markPlayerReconnecting,
+  registerPlayerSocket,
+  unregisterPlayerSocket,
+} from "../../roomPresence";
 import { EMPIRE_BOT_WORDS_SEED, EMPIRE_THEMES_SEED } from "../../../../prisma/seedData/empireData";
 import { normalizeWord } from "../helpers";
 import { buildExpiredRoomsWhere } from "../../cleanup";
@@ -366,5 +378,113 @@ describe("Auto-Cleanup TTL", () => {
   it("enforces 60-second voting deadlines for Mafia and Bunker", () => {
     expect(MAFIA_VOTE_DURATION_SEC).toBe(60);
     expect(BUNKER_VOTE_DURATION_SEC).toBe(60);
+  });
+});
+
+describe("Presence, Kick Bans & In-Game Kick Helpers", () => {
+  it("tracks online, reconnecting, and offline status with multi-socket safety", () => {
+    const pid = "test-player-status-1";
+    const oldJoin = new Date(Date.now() - 60_000);
+    clearPlayerPresence(pid);
+
+    expect(getPlayerConnectionStatus({ id: pid, isConnected: false, joinedAt: oldJoin })).toBe(
+      "offline"
+    );
+
+    registerPlayerSocket(pid, "sock-a");
+    registerPlayerSocket(pid, "sock-b");
+    expect(getPlayerConnectionStatus({ id: pid, isConnected: true, joinedAt: oldJoin })).toBe(
+      "online"
+    );
+
+    expect(unregisterPlayerSocket(pid, "sock-a")).toBe(1);
+    expect(getPlayerConnectionStatus({ id: pid, isConnected: true, joinedAt: oldJoin })).toBe(
+      "online"
+    );
+
+    expect(unregisterPlayerSocket(pid, "sock-b")).toBe(0);
+    markPlayerReconnecting(pid, () => {}, 60_000);
+    expect(getPlayerConnectionStatus({ id: pid, isConnected: true, joinedAt: oldJoin })).toBe(
+      "reconnecting"
+    );
+
+    registerPlayerSocket(pid, "sock-c");
+    expect(getPlayerConnectionStatus({ id: pid, isConnected: true, joinedAt: oldJoin })).toBe(
+      "online"
+    );
+
+    clearPlayerPresence(pid);
+  });
+
+  it("bans kicked players by clientId and case-insensitive nickname per room", () => {
+    const roomId = "test-room-ban-1";
+    clearRoomPresence(roomId);
+
+    banPlayerFromRoom(roomId, { clientId: "cid-123", nickname: "Алекс" });
+    expect(isBannedFromRoom(roomId, { clientId: "cid-123" })).toBe(true);
+    expect(isBannedFromRoom(roomId, { nickname: "  алекс " })).toBe(true);
+    expect(isBannedFromRoom(roomId, { clientId: "cid-999", nickname: "Мария" })).toBe(false);
+    expect(isBannedFromRoom("other-room", { clientId: "cid-123", nickname: "Алекс" })).toBe(false);
+
+    clearRoomPresence(roomId);
+  });
+
+  it("recalculates Bunker slots safely on kick", () => {
+    expect(recalculateBunkerSlotsOnKick(5, 3)).toBe(3);
+    expect(recalculateBunkerSlotsOnKick(3, 3)).toBe(2);
+    expect(recalculateBunkerSlotsOnKick(2, 4)).toBe(1);
+    expect(recalculateBunkerSlotsOnKick(1, 2)).toBe(1);
+  });
+
+  it("reassigns Empire vassals when an Emperor is kicked", () => {
+    const res = reassignEmpireVassalsOnKick(
+      { emp: "emp", v1: "emp", v2: "emp", other: "other" },
+      "emp",
+      ["v1", "v2", "other"]
+    );
+    expect(res.promotedEmperorId).toBe("v1");
+    expect(res.nextAllegiances).toEqual({
+      v1: "v1",
+      v2: "v1",
+      other: "other",
+    });
+
+    const vassalKick = reassignEmpireVassalsOnKick(
+      { emp: "emp", v1: "emp", other: "other" },
+      "v1",
+      ["emp", "other"]
+    );
+    expect(vassalKick.promotedEmperorId).toBeNull();
+    expect(vassalKick.nextAllegiances).toEqual({ emp: "emp", other: "other" });
+  });
+
+  it("avoids repeating previously used Empire bot words until pool is exhausted", () => {
+    const pool = [
+      { wordDisplay: "Альфа", wordNormalized: "альфа" },
+      { wordDisplay: "Бета", wordNormalized: "бета" },
+      { wordDisplay: "Гамма", wordNormalized: "гамма" },
+    ];
+    const used = new Set(["альфа", "бета"]);
+    const picked = selectEmpireBotWords(pool, new Set(), 1, used);
+    expect(picked).toEqual([{ wordDisplay: "Гамма", wordNormalized: "гамма" }]);
+
+    const wrapped = selectEmpireBotWords(pool, new Set(), 2, used);
+    expect(wrapped).toHaveLength(2);
+    expect(wrapped[0].wordNormalized).toBe("гамма");
+  });
+
+  it("detects Mafia win immediately after kicking last mafia or lowering town count", () => {
+    expect(
+      checkMafiaWinCondition([
+        { id: "c1", roleCode: "CIVILIAN" },
+        { id: "c2", roleCode: "COMMISSIONER" },
+      ]).finished
+    ).toBe(true);
+    expect(
+      checkMafiaWinCondition([
+        { id: "m1", roleCode: "MAFIA" },
+        { id: "c1", roleCode: "CIVILIAN" },
+      ]).finished
+    ).toBe(true);
   });
 });

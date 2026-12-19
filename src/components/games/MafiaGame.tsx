@@ -748,7 +748,14 @@ export function MafiaGame({
                         selected ? "pact-btn-primary border-transparent" : "pact-well"
                       } ${voteExpired ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
                     >
-                      <span>{p.nickname}</span>
+                      <span>
+                        {p.nickname}
+                        {!isPassAndPlay && p.connectionStatus !== "online" && (
+                          <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-500/25 text-slate-300">
+                            {p.connectionStatus === "reconnecting" ? "Переподкл." : "Оффлайн"}
+                          </span>
+                        )}
+                      </span>
                       {selected && <span className="text-xs">Ваш голос</span>}
                     </button>
                   );
@@ -812,6 +819,24 @@ export function MafiaGame({
               <p className="text-sm font-semibold" style={{ color: "var(--accent)" }}>
                 {getNightPrompt(myRoleCode)}
               </p>
+
+              {mafia.mafiaAllyTargets.length > 0 && (
+                <div className="rounded-2xl p-3 bg-rose-500/10 border border-rose-500/25 space-y-1">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-rose-300">
+                    Выбор напарников по мафии
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {mafia.mafiaAllyTargets.map((t) => (
+                      <span
+                        key={t.actorId}
+                        className="text-xs px-2.5 py-1 rounded-lg bg-black/30 text-rose-200 font-semibold"
+                      >
+                        {t.actorNickname} → {t.targetNickname}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {alivePlayers

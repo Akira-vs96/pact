@@ -916,3 +916,103 @@ export async function resolveMafiaNight(roomId: string) {
     },
   });
 }
+
+/**
+ * Safely removes a player kicked by the host during an active Mafia match.
+ * Handles win checks immediately and unblocks active voting / night phases.
+ */
+export async function handleMafiaPlayerKicked(
+  roomId: string,
+  targetPlayerId: string
+): Promise<{ phaseChanged: boolean; nextPhaseCode: string | null; note: string }> {
+  const [room, gs, target] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+    prisma.gameState.findUnique({ where: { roomId } }),
+    prisma.sessionPlayer.findUnique({ where: { id: targetPlayerId } }),
+  ]);
+
+  if (!target) {
+    return {
+      phaseChanged: false,
+      nextPhaseCode: gs?.phaseCode ?? null,
+      note: "Игрок уже покинул комнату.",
+    };
+  }
+
+  await prisma.sessionPlayer.delete({ where: { id: targetPlayerId } });
+
+  if (!gs || gs.phaseCode === "MAFIA_RESULT") {
+    return {
+      phaseChanged: false,
+      nextPhaseCode: gs?.phaseCode ?? null,
+      note: `Игрок ${target.nickname} исключён хостом.`,
+    };
+  }
+
+  const aliveWithRoles = await prisma.sessionPlayer.findMany({
+    where: { roomId, isAlive: true },
+    include: { mafiaRole: true },
+  });
+
+  const win = checkMafiaWinCondition(
+    aliveWithRoles.map((p) => ({
+      id: p.id,
+      roleCode: p.mafiaRole?.roleCode ?? "CIVILIAN",
+    }))
+  );
+
+  if (win.finished || aliveWithRoles.length < 2) {
+    const summary = `Игрок ${target.nickname} исключён хостом. ${
+      win.winnerSummary ?? "Недостаточно игроков для продолжения партии."
+    }`;
+    await prisma.room.update({ where: { id: roomId }, data: { statusCode: "FINISHED" } });
+    await prisma.gameState.update({
+      where: { roomId },
+      data: {
+        phaseCode: "MAFIA_RESULT",
+        phaseEndsAt: null,
+        winnerSummary: summary,
+      },
+    });
+    return { phaseChanged: true, nextPhaseCode: "MAFIA_RESULT", note: summary };
+  }
+
+  const baseNote = `Игрок ${target.nickname} исключён хостом.`;
+
+  if (gs.phaseCode === "MAFIA_VOTE") {
+    const voteCount = await prisma.vote.count({
+      where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 },
+    });
+    if (voteCount >= aliveWithRoles.length) {
+      await resolveMafiaDayVote(roomId);
+      const after = await prisma.gameState.findUnique({
+        where: { roomId },
+        select: { phaseCode: true },
+      });
+      return {
+        phaseChanged: true,
+        nextPhaseCode: after?.phaseCode ?? null,
+        note: `${baseNote} Голосование завершено.`,
+      };
+    }
+  } else if (gs.phaseCode === "MAFIA_NIGHT") {
+    const prevPhase = gs.phaseCode;
+    await checkAndResolveMafiaNight(roomId, gs.roundNumber, room?.playModeCode ?? "IN_PERSON");
+    const after = await prisma.gameState.findUnique({
+      where: { roomId },
+      select: { phaseCode: true },
+    });
+    const changed = Boolean(after && after.phaseCode !== prevPhase);
+    return {
+      phaseChanged: changed,
+      nextPhaseCode: after?.phaseCode ?? null,
+      note: changed ? `${baseNote} Ночь завершена.` : baseNote,
+    };
+  }
+
+  return {
+    phaseChanged: false,
+    nextPhaseCode: gs.phaseCode,
+    note: baseNote,
+  };
+}

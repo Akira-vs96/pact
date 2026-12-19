@@ -351,7 +351,10 @@ export function EmpireGame({
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {state.players
-                    .filter((p) => (empire.allegiances[p.id] ?? p.id) !== myEmperorId)
+                    .filter((p) => {
+                      const empId = empire.allegiances[p.id] ?? p.id;
+                      return empId !== myEmperorId && empId === p.id;
+                    })
                     .map((p) => (
                       <button
                         key={p.id}
@@ -362,6 +365,12 @@ export function EmpireGame({
                         }`}
                       >
                         {p.nickname}
+                        {state.room.playModeCode !== "PASS_AND_PLAY" &&
+                          p.connectionStatus !== "online" && (
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-500/25 text-slate-300">
+                              {p.connectionStatus === "reconnecting" ? "Переподкл." : "Оффлайн"}
+                            </span>
+                          )}
                       </button>
                     ))}
                 </div>

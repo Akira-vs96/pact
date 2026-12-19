@@ -27,11 +27,27 @@ export function clearRoomSession(code: string) {
   document.cookie = `${key}=; path=/; max-age=0`;
 }
 
+export function getOrCreateClientId(): string {
+  if (typeof window === "undefined") return "";
+  const key = "pact_client_id";
+  let id = localStorage.getItem(key);
+  if (!id) {
+    id =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `c_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+    localStorage.setItem(key, id);
+  }
+  return id;
+}
+
 export function useRoomSocket(code: string) {
   const [state, setState] = useState<RoomStatePayload | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [closedMessage, setClosedMessage] = useState<string | null>(null);
+  const [kickedMessage, setKickedMessage] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
   const [needsJoin, setNeedsJoin] = useState(false);
   const socketRef = useRef<Socket | null>(null);
 
@@ -42,6 +58,26 @@ export function useRoomSocket(code: string) {
       setNeedsJoin(false);
       setError(null);
       setClosedMessage(message ?? "Комната закрыта.");
+      if (socketRef.current) {
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      setIsConnected(false);
+    },
+    [code]
+  );
+
+  const markKicked = useCallback(
+    (message?: string) => {
+      const msg = message ?? "Вы были исключены хостом.";
+      clearRoomSession(code);
+      if (typeof window !== "undefined") {
+        sessionStorage.setItem("pact_kicked_notice", msg);
+      }
+      setState(null);
+      setNeedsJoin(false);
+      setError(null);
+      setKickedMessage(msg);
       if (socketRef.current) {
         socketRef.current.disconnect();
         socketRef.current = null;
@@ -69,9 +105,15 @@ export function useRoomSocket(code: string) {
       const doRejoin = () => {
         socket.emit(
           "room:rejoin",
-          { code: code.toUpperCase(), sessionToken: token },
-          (res: { ok: boolean; error?: string; roomClosed?: boolean }) => {
-            if (res?.roomClosed) {
+          {
+            code: code.toUpperCase(),
+            sessionToken: token,
+            clientId: getOrCreateClientId(),
+          },
+          (res: { ok: boolean; error?: string; roomClosed?: boolean; kicked?: boolean }) => {
+            if (res?.kicked) {
+              markKicked(res.error ?? "Вы были исключены хостом.");
+            } else if (res?.roomClosed) {
               markRoomClosed(res.error ?? "Хост закрыл комнату. Все данные сессии удалены.");
             } else if (!res?.ok) {
               setState(null);
@@ -103,8 +145,18 @@ export function useRoomSocket(code: string) {
       socket.on("room:closed", (data: { message?: string }) => {
         markRoomClosed(data?.message ?? "Комната закрыта.");
       });
+
+      socket.on("room:kicked", (data: { message?: string }) => {
+        markKicked(data?.message ?? "Вы были исключены хостом.");
+      });
+
+      socket.on("room:notice", (data: { message?: string }) => {
+        if (data?.message) {
+          setNotice({ id: Date.now() + Math.random(), text: data.message });
+        }
+      });
     },
-    [code, markRoomClosed]
+    [code, markRoomClosed, markKicked]
   );
 
   useEffect(() => {
@@ -156,6 +208,8 @@ export function useRoomSocket(code: string) {
     error,
     setError,
     closedMessage,
+    kickedMessage,
+    notice,
     needsJoin,
     markRoomClosed,
     connectWithToken,

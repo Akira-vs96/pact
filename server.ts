@@ -22,8 +22,8 @@ app.prepare().then(() => {
       origin: "*",
       methods: ["GET", "POST"],
     },
-    pingInterval: 15000,
-    pingTimeout: 20000,
+    pingInterval: 10000,
+    pingTimeout: 10000,
   });
 
   registerSocketHandlers(io);

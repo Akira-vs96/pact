@@ -20,6 +20,7 @@ import {
   X,
   Bot,
   Timer,
+  UserX,
 } from "lucide-react";
 import type { GameTypeCode, PlayModeCode, RoomStatePayload } from "@/lib/types";
 import { getMafiaRoleImage } from "@/lib/mafiaRoleArt";
@@ -29,6 +30,7 @@ interface LobbyViewProps {
   onUpdateSettings: (payload: Record<string, unknown>) => Promise<void>;
   onAddLocalPlayer: (nickname: string) => Promise<void>;
   onRemoveLocalPlayer: (playerId: string) => Promise<void>;
+  onKickPlayer: (playerId: string) => Promise<void>;
   onStartGame: () => Promise<void>;
   onCloseRoom: () => Promise<void>;
 }
@@ -78,6 +80,7 @@ export function LobbyView({
   onUpdateSettings,
   onAddLocalPlayer,
   onRemoveLocalPlayer,
+  onKickPlayer,
   onStartGame,
   onCloseRoom,
 }: LobbyViewProps) {
@@ -91,7 +94,16 @@ export function LobbyView({
   const isHost = state.me.isHost;
   const isPassAndPlay = state.room.playModeCode === "PASS_AND_PLAY";
   const minPlayers = MIN_PLAYERS[state.room.gameTypeCode];
-  const canStart = state.players.length >= minPlayers;
+  const onlineCount = isPassAndPlay
+    ? state.players.length
+    : state.players.filter((p) => p.connectionStatus === "online").length;
+  const reconnectingCount = isPassAndPlay
+    ? 0
+    : state.players.filter((p) => p.connectionStatus === "reconnecting").length;
+  const offlineCount = isPassAndPlay
+    ? 0
+    : state.players.filter((p) => p.connectionStatus === "offline" && !p.isHost).length;
+  const canStart = onlineCount >= minPlayers && reconnectingCount === 0;
   const currentSubModes = state.subModes.filter(
     (sm) => sm.gameTypeCode === state.room.gameTypeCode
   );
@@ -241,40 +253,75 @@ export function LobbyView({
             </div>
             {!canStart && (
               <span className="text-xs font-semibold text-amber-400">
-                Нужно минимум {minPlayers} чел.
+                {reconnectingCount > 0
+                  ? `Переподключаются: ${reconnectingCount}`
+                  : `Нужно минимум ${minPlayers} онлайн (сейчас ${onlineCount})`}
               </span>
             )}
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-            {state.players.map((p) => (
-              <div
-                key={p.id}
-                className="pact-well rounded-2xl p-3 flex items-center gap-2.5"
-              >
+            {state.players.map((p) => {
+              const status = p.connectionStatus;
+              return (
                 <div
-                  className="w-9 h-9 rounded-xl flex items-center justify-center font-display font-bold text-sm text-white shrink-0"
-                  style={{ backgroundColor: p.avatarColor }}
+                  key={p.id}
+                  className={`pact-well rounded-2xl p-3 flex items-center gap-2.5 transition ${
+                    status === "offline" ? "opacity-60" : ""
+                  }`}
                 >
-                  {p.nickname.slice(0, 1).toUpperCase()}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold truncate">
-                    {p.nickname}
-                    {p.id === state.me.id ? " (Вы)" : ""}
+                  <div
+                    className="w-9 h-9 rounded-xl flex items-center justify-center font-display font-bold text-sm text-white shrink-0"
+                    style={{ backgroundColor: status === "offline" ? "#475569" : p.avatarColor }}
+                  >
+                    {p.nickname.slice(0, 1).toUpperCase()}
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        p.isConnected ? "bg-emerald-400" : "bg-slate-500"
-                      }`}
-                    />
-                    <span>{p.isHost ? "Хост" : p.isConnected ? "В сети" : "Офлайн"}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-bold truncate">
+                      {p.nickname}
+                      {p.id === state.me.id ? " (Вы)" : ""}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          status === "online"
+                            ? "bg-emerald-400"
+                            : status === "reconnecting"
+                              ? "bg-amber-400 animate-pulse"
+                              : "bg-slate-500"
+                        }`}
+                      />
+                      <span className="truncate">
+                        {p.isHost
+                          ? "Хост"
+                          : status === "online"
+                            ? "В сети"
+                            : status === "reconnecting"
+                              ? "Переподключается..."
+                              : "Оффлайн"}
+                      </span>
+                    </div>
                   </div>
+                  {isHost && !p.isHost && (
+                    <button
+                      type="button"
+                      onClick={() => void onKickPlayer(p.id)}
+                      className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-rose-500/20 text-rose-400 cursor-pointer shrink-0"
+                      title={`Кикнуть ${p.nickname}`}
+                      aria-label={`Кикнуть ${p.nickname}`}
+                    >
+                      <UserX className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
+          {offlineCount > 0 && (
+            <div className="rounded-xl px-3.5 py-2 text-xs font-medium bg-amber-500/10 border border-amber-500/25 text-amber-300">
+              Оффлайн-игроки ({offlineCount}) не попадут в матч и будут удалены при старте.
+            </div>
+          )}
         </section>
       )}
 
@@ -775,11 +822,13 @@ export function LobbyView({
             <span>
               {starting
                 ? "Раздаём карты..."
-                : canStart
-                  ? `Начать игру (${formatPlayersCount(state.players.length)})`
-                  : isPassAndPlay
-                    ? `Добавьте игроков (${state.players.length}/${minPlayers})`
-                    : `Ждём игроков (${state.players.length}/${minPlayers})`}
+                : reconnectingCount > 0
+                  ? `Подождите переподключения (${reconnectingCount})`
+                  : canStart
+                    ? `Начать игру (${formatPlayersCount(onlineCount)})`
+                    : isPassAndPlay
+                      ? `Добавьте игроков (${state.players.length}/${minPlayers})`
+                      : `Ждём онлайн-игроков (${onlineCount}/${minPlayers})`}
             </span>
           </button>
         ) : (

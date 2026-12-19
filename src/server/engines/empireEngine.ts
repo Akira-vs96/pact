@@ -1,5 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import { normalizeWord, shuffleArray } from "./helpers";
+import {
+  getUsedEmpireBotWords,
+  recordUsedEmpireBotWords,
+  resetUsedEmpireBotWords,
+} from "../roomPresence";
 
 /**
  * Pure helper to transfer a target player and all their vassals to the conquering Emperor.
@@ -25,28 +30,67 @@ export function getEmpireWordsPerPlayer(_subModeCode?: string | null): number {
 
 /**
  * Pure helper to randomly select up to `requestedCount` unique bot decoy words
- * from a pre-filtered pool without duplicates or overflowing when the pool is smaller.
+ * from a pre-filtered pool without duplicates, avoiding previously used words
+ * until the pool is exhausted.
  */
 export function selectEmpireBotWords(
   pool: readonly { wordDisplay: string; wordNormalized: string }[],
   existingNormalizedWords: ReadonlySet<string>,
-  requestedCount: number
+  requestedCount: number,
+  previouslyUsedNormalizedWords?: ReadonlySet<string>
 ): { wordDisplay: string; wordNormalized: string }[] {
   if (requestedCount <= 0 || pool.length === 0) return [];
 
   const seen = new Set<string>(existingNormalizedWords);
-  const available: { wordDisplay: string; wordNormalized: string }[] = [];
+  const fresh: { wordDisplay: string; wordNormalized: string }[] = [];
+  const reused: { wordDisplay: string; wordNormalized: string }[] = [];
 
   for (const item of pool) {
     if (seen.has(item.wordNormalized)) continue;
     seen.add(item.wordNormalized);
-    available.push({
+    const entry = {
       wordDisplay: item.wordDisplay,
       wordNormalized: item.wordNormalized,
-    });
+    };
+    if (previouslyUsedNormalizedWords?.has(item.wordNormalized)) {
+      reused.push(entry);
+    } else {
+      fresh.push(entry);
+    }
   }
 
-  return shuffleArray(available).slice(0, requestedCount);
+  const picked = shuffleArray(fresh).slice(0, requestedCount);
+  if (picked.length < requestedCount && reused.length > 0) {
+    const needed = requestedCount - picked.length;
+    picked.push(...shuffleArray(reused).slice(0, needed));
+  }
+  return picked;
+}
+
+/**
+ * Pure helper to promote a vassal when an Emperor is kicked during an Empire match.
+ */
+export function reassignEmpireVassalsOnKick(
+  allegiances: Record<string, string>,
+  kickedPlayerId: string,
+  orderedRemainingPlayerIds: string[]
+): { nextAllegiances: Record<string, string>; promotedEmperorId: string | null } {
+  const nextAllegiances: Record<string, string> = { ...allegiances };
+  delete nextAllegiances[kickedPlayerId];
+
+  const vassals = orderedRemainingPlayerIds.filter(
+    (pid) => pid !== kickedPlayerId && nextAllegiances[pid] === kickedPlayerId
+  );
+
+  if (vassals.length === 0) {
+    return { nextAllegiances, promotedEmperorId: null };
+  }
+
+  const promotedEmperorId = vassals[0];
+  for (const vid of vassals) {
+    nextAllegiances[vid] = promotedEmperorId;
+  }
+  return { nextAllegiances, promotedEmperorId };
 }
 
 export async function startEmpireGame(roomId: string) {
@@ -126,6 +170,96 @@ export async function startEmpireGame(roomId: string) {
   });
 }
 
+async function finalizeEmpireSubmissionsIfReady(roomId: string): Promise<boolean> {
+  const [room, gs] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId } }),
+    prisma.gameState.findUnique({ where: { roomId } }),
+  ]);
+  if (!room || !gs || gs.phaseCode !== "EMPIRE_SUBMIT") return false;
+
+  const wordsPerPlayer = getEmpireWordsPerPlayer(room.subModeCode);
+  const playerCount = await prisma.sessionPlayer.count({ where: { roomId } });
+  const totalRequired = playerCount * wordsPerPlayer;
+  const subCount = await prisma.empireSubmission.count({ where: { roomId, isBot: false } });
+
+  if (subCount < totalRequired) {
+    return false;
+  }
+
+  // Inject bot decoy words if configured
+  if (room.botWordsCount > 0) {
+    const existingNorms = new Set(
+      (await prisma.empireSubmission.findMany({ where: { roomId }, select: { wordNormalized: true } })).map(
+        (s) => s.wordNormalized
+      )
+    );
+
+    const adultFilter = room.allowAdult ? {} : { isAdult: false };
+    const hasCustomTheme = Boolean(gs.empireCustomTheme && gs.empireCustomTheme.trim().length > 0);
+    const pool =
+      !hasCustomTheme && gs.empireThemeId != null
+        ? await prisma.empireBotWord.findMany({
+            where: { themeId: gs.empireThemeId, ...adultFilter },
+            select: { wordDisplay: true, wordNormalized: true },
+          })
+        : await prisma.empireBotWord.findMany({
+            where: { themeId: null, ...adultFilter },
+            select: { wordDisplay: true, wordNormalized: true },
+          });
+
+    const previouslyUsed = getUsedEmpireBotWords(roomId);
+    const availableFreshCount = pool.filter(
+      (item) => !existingNorms.has(item.wordNormalized) && !previouslyUsed.has(item.wordNormalized)
+    ).length;
+
+    const picked = selectEmpireBotWords(pool, existingNorms, room.botWordsCount, previouslyUsed);
+    if (availableFreshCount < room.botWordsCount && pool.length > 0) {
+      resetUsedEmpireBotWords(roomId);
+    }
+    recordUsedEmpireBotWords(
+      roomId,
+      picked.map((cand) => cand.wordNormalized)
+    );
+
+    const botRows = picked.map((cand) => ({
+      roomId,
+      playerId: null,
+      wordDisplay: cand.wordDisplay,
+      wordNormalized: cand.wordNormalized,
+      isBot: true,
+    }));
+
+    if (botRows.length > 0) {
+      await prisma.empireSubmission.createMany({ data: botRows });
+    }
+  }
+
+  // Shuffle all submissions and enter 5-second countdown
+  const subs = await prisma.empireSubmission.findMany({ where: { roomId } });
+  const shuffled = shuffleArray(subs);
+
+  await prisma.$transaction(async (tx) => {
+    for (let i = 0; i < shuffled.length; i++) {
+      await tx.empireSubmission.update({
+        where: { id: shuffled[i].id },
+        data: { displayOrder: i + 1 },
+      });
+    }
+
+    await tx.gameState.update({
+      where: { roomId },
+      data: {
+        phaseCode: "EMPIRE_COUNTDOWN",
+        phaseEndsAt: new Date(Date.now() + 5 * 1000),
+        empireFlashEndsAt: null,
+        winnerSummary: null,
+      },
+    });
+  });
+
+  return true;
+}
+
 export async function submitEmpireWord(
   roomId: string,
   playerId: string,
@@ -171,73 +305,8 @@ export async function submitEmpireWord(
     },
   });
 
-  const playerCount = await prisma.sessionPlayer.count({ where: { roomId } });
-  const totalRequired = playerCount * wordsPerPlayer;
-  const subCount = await prisma.empireSubmission.count({ where: { roomId, isBot: false } });
-
-  if (subCount >= totalRequired) {
-    // Inject bot decoy words if configured
-    if (room.botWordsCount > 0) {
-      const existingNorms = new Set(
-        (await prisma.empireSubmission.findMany({ where: { roomId }, select: { wordNormalized: true } })).map(
-          (s) => s.wordNormalized
-        )
-      );
-
-      const adultFilter = room.allowAdult ? {} : { isAdult: false };
-      const hasCustomTheme = Boolean(gs.empireCustomTheme && gs.empireCustomTheme.trim().length > 0);
-      const pool =
-        !hasCustomTheme && gs.empireThemeId != null
-          ? await prisma.empireBotWord.findMany({
-              where: { themeId: gs.empireThemeId, ...adultFilter },
-              select: { wordDisplay: true, wordNormalized: true },
-            })
-          : await prisma.empireBotWord.findMany({
-              where: { themeId: null, ...adultFilter },
-              select: { wordDisplay: true, wordNormalized: true },
-            });
-
-      const picked = selectEmpireBotWords(pool, existingNorms, room.botWordsCount);
-      const botRows = picked.map((cand) => ({
-        roomId,
-        playerId: null,
-        wordDisplay: cand.wordDisplay,
-        wordNormalized: cand.wordNormalized,
-        isBot: true,
-      }));
-
-      if (botRows.length > 0) {
-        await prisma.empireSubmission.createMany({ data: botRows });
-      }
-    }
-
-    // Shuffle all submissions and enter 5-second countdown
-    const subs = await prisma.empireSubmission.findMany({ where: { roomId } });
-    const shuffled = shuffleArray(subs);
-
-    await prisma.$transaction(async (tx) => {
-      for (let i = 0; i < shuffled.length; i++) {
-        await tx.empireSubmission.update({
-          where: { id: shuffled[i].id },
-          data: { displayOrder: i + 1 },
-        });
-      }
-
-      await tx.gameState.update({
-        where: { roomId },
-        data: {
-          phaseCode: "EMPIRE_COUNTDOWN",
-          phaseEndsAt: new Date(Date.now() + 5 * 1000),
-          empireFlashEndsAt: null,
-          winnerSummary: null,
-        },
-      });
-    });
-
-    return { allSubmitted: true };
-  }
-
-  return { allSubmitted: false };
+  const allSubmitted = await finalizeEmpireSubmissionsIfReady(roomId);
+  return { allSubmitted };
 }
 
 export async function advanceEmpireFromCountdown(roomId: string): Promise<number | null> {
@@ -463,6 +532,9 @@ export async function guessEmpireWord(
   if (targetSubs.length === 0 || !targetPlayer || !guesserPlayer) {
     throw new Error("Цель не найдена.");
   }
+  if (targetSubs.every((s) => s.isGuessed)) {
+    throw new Error("Слово этого игрока уже угадано!");
+  }
 
   const normalizedGuess = normalizeWord(guessedWord);
   const matchedSub = targetSubs.find(
@@ -546,4 +618,192 @@ export async function guessEmpireWord(
     correct: true,
     message: `Угадано! ${targetPlayer.nickname} вступает в вашу Империю.`,
   };
+}
+
+/**
+ * Safely removes a player kicked by the host during an active Empire match.
+ * Reassigns vassals if an Emperor is kicked, resolves submit/rewatch votes, and finishes if <= 1 empire remains.
+ */
+export async function handleEmpirePlayerKicked(
+  roomId: string,
+  targetPlayerId: string
+): Promise<{
+  phaseChanged: boolean;
+  nextPhaseCode: string | null;
+  startEmpireFlow?: boolean;
+  startRewatchHide?: boolean;
+  note: string;
+}> {
+  const [gs, target, allPlayers, allegiancesRows] = await Promise.all([
+    prisma.gameState.findUnique({ where: { roomId } }),
+    prisma.sessionPlayer.findUnique({ where: { id: targetPlayerId } }),
+    prisma.sessionPlayer.findMany({ where: { roomId }, orderBy: { seatOrder: "asc" } }),
+    prisma.empireAllegiance.findMany({ where: { roomId } }),
+  ]);
+
+  if (!target) {
+    return {
+      phaseChanged: false,
+      nextPhaseCode: gs?.phaseCode ?? null,
+      note: "Игрок уже покинул комнату.",
+    };
+  }
+
+  const allegiancesMap: Record<string, string> = {};
+  for (const row of allegiancesRows) {
+    allegiancesMap[row.playerId] = row.emperorPlayerId;
+  }
+
+  const remainingOrderedIds = allPlayers
+    .filter((p) => p.id !== targetPlayerId)
+    .map((p) => p.id);
+
+  const { promotedEmperorId } = reassignEmpireVassalsOnKick(
+    allegiancesMap,
+    targetPlayerId,
+    remainingOrderedIds
+  );
+
+  await prisma.$transaction(async (tx) => {
+    if (promotedEmperorId) {
+      await tx.empireAllegiance.updateMany({
+        where: {
+          roomId,
+          emperorPlayerId: targetPlayerId,
+          playerId: { not: targetPlayerId },
+        },
+        data: { emperorPlayerId: promotedEmperorId },
+      });
+    }
+    await tx.sessionPlayer.delete({ where: { id: targetPlayerId } });
+  });
+
+  if (!gs || gs.phaseCode === "EMPIRE_RESULT") {
+    return {
+      phaseChanged: false,
+      nextPhaseCode: gs?.phaseCode ?? null,
+      note: `Игрок ${target.nickname} исключён хостом.`,
+    };
+  }
+
+  const [remainingPlayers, remainingAllegiances] = await Promise.all([
+    prisma.sessionPlayer.findMany({ where: { roomId }, orderBy: { seatOrder: "asc" } }),
+    prisma.empireAllegiance.findMany({ where: { roomId } }),
+  ]);
+
+  const baseNote = `Игрок ${target.nickname} исключён хостом.`;
+
+  if (remainingPlayers.length < 2) {
+    const summary = `${baseNote} Осталось слишком мало игроков — партия завершена.`;
+    await prisma.room.update({ where: { id: roomId }, data: { statusCode: "FINISHED" } });
+    await prisma.gameState.update({
+      where: { roomId },
+      data: {
+        phaseCode: "EMPIRE_RESULT",
+        activePlayerId: remainingPlayers[0]?.id ?? null,
+        phaseEndsAt: null,
+        empireFlashEndsAt: null,
+        empireRewatchActive: false,
+        winnerSummary: summary,
+      },
+    });
+    return { phaseChanged: true, nextPhaseCode: "EMPIRE_RESULT", note: summary };
+  }
+
+  if (gs.phaseCode === "EMPIRE_SUBMIT") {
+    const allSubmitted = await finalizeEmpireSubmissionsIfReady(roomId);
+    if (allSubmitted) {
+      return {
+        phaseChanged: true,
+        nextPhaseCode: "EMPIRE_COUNTDOWN",
+        startEmpireFlow: true,
+        note: `${baseNote} Все оставшиеся слова собраны!`,
+      };
+    }
+    return { phaseChanged: false, nextPhaseCode: "EMPIRE_SUBMIT", note: baseNote };
+  }
+
+  if (gs.phaseCode === "EMPIRE_LIVE_PLAY" && gs.empireRewatchActive) {
+    const votes = await prisma.empireRewatchVote.findMany({
+      where: { roomId, requestNumber: gs.empireRewatchCount },
+    });
+    const totalPlayers = remainingPlayers.length;
+    const yesCount = votes.filter((v) => v.voteYes).length;
+    const noCount = votes.filter((v) => !v.voteYes).length;
+    const majority = Math.floor(totalPlayers / 2) + 1;
+
+    if (yesCount >= majority) {
+      const flashEndsAt = new Date(Date.now() + 5 * 1000);
+      await prisma.gameState.update({
+        where: { roomId },
+        data: {
+          empireRewatchActive: false,
+          empireFlashEndsAt: flashEndsAt,
+          phaseEndsAt: flashEndsAt,
+          winnerSummary: `${baseNote} Большинство «За» — список снова открыт на 5 секунд!`,
+        },
+      });
+      return {
+        phaseChanged: false,
+        nextPhaseCode: "EMPIRE_LIVE_PLAY",
+        startRewatchHide: true,
+        note: `${baseNote} Список открыт на 5 секунд!`,
+      };
+    }
+
+    if (noCount > totalPlayers - majority || votes.length >= totalPlayers) {
+      await prisma.gameState.update({
+        where: { roomId },
+        data: {
+          empireRewatchActive: false,
+          winnerSummary: `${baseNote} Повторный просмотр отклонён — игра продолжается по памяти!`,
+        },
+      });
+    }
+    return { phaseChanged: false, nextPhaseCode: "EMPIRE_LIVE_PLAY", note: baseNote };
+  }
+
+  if (gs.phaseCode === "EMPIRE_GUESS") {
+    const remMap: Record<string, string> = {};
+    for (const row of remainingAllegiances) {
+      remMap[row.playerId] = row.emperorPlayerId;
+    }
+    const uniqueEmperors = Array.from(new Set(Object.values(remMap)));
+
+    if (uniqueEmperors.length <= 1) {
+      const winnerId = uniqueEmperors[0] ?? remainingPlayers[0].id;
+      const winner = remainingPlayers.find((p) => p.id === winnerId) ?? remainingPlayers[0];
+      const summary = `${baseNote} Да здравствует Император ${winner.nickname}!`;
+      await prisma.room.update({ where: { id: roomId }, data: { statusCode: "FINISHED" } });
+      await prisma.gameState.update({
+        where: { roomId },
+        data: {
+          phaseCode: "EMPIRE_RESULT",
+          activePlayerId: winner.id,
+          phaseEndsAt: null,
+          winnerSummary: summary,
+        },
+      });
+      return { phaseChanged: true, nextPhaseCode: "EMPIRE_RESULT", note: summary };
+    }
+
+    if (gs.activePlayerId === targetPlayerId) {
+      const nextActiveId =
+        promotedEmperorId ??
+        remainingPlayers.find((p) => (remMap[p.id] ?? p.id) === p.id)?.id ??
+        uniqueEmperors[0];
+      const nextActivePlayer = remainingPlayers.find((p) => p.id === nextActiveId);
+      const note = `${baseNote} Ход переходит к ${nextActivePlayer?.nickname ?? "сопернику"}.`;
+      await prisma.gameState.update({
+        where: { roomId },
+        data: {
+          activePlayerId: nextActiveId,
+          winnerSummary: note,
+        },
+      });
+      return { phaseChanged: false, nextPhaseCode: "EMPIRE_GUESS", note };
+    }
+  }
+
+  return { phaseChanged: false, nextPhaseCode: gs.phaseCode, note: baseNote };
 }

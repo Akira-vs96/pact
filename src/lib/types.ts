@@ -21,6 +21,8 @@ export type GameSubModeCode =
   | "EMPIRE_FLASH"
   | "EMPIRE_INTERACTIVE";
 
+export type ConnectionStatus = "online" | "reconnecting" | "offline";
+
 export interface PlayerView {
   id: string;
   nickname: string;
@@ -29,6 +31,7 @@ export interface PlayerView {
   isHost: boolean;
   isAlive: boolean;
   isConnected: boolean;
+  connectionStatus: ConnectionStatus;
 }
 
 export interface GameSubModeCatalogItem {
@@ -128,6 +131,12 @@ export interface MafiaPublicState {
     isAdult: boolean;
   } | null;
   mafiaAllies: { id: string; nickname: string; roleTitle: string }[];
+  mafiaAllyTargets: {
+    actorId: string;
+    actorNickname: string;
+    targetId: string;
+    targetNickname: string;
+  }[];
   roleCounts: Record<string, number>;
   nominations: { nomineeId: string; nominatorId: string }[];
   votedPlayerIds: string[];

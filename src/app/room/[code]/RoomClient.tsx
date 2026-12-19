@@ -2,14 +2,14 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowRight, Eye, EyeOff, Smartphone, WifiOff } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Smartphone, UserX, Users, WifiOff } from "lucide-react";
 import { TopBar } from "@/components/TopBar";
 import { RulesModal } from "@/components/RulesModal";
 import { LobbyView } from "@/components/LobbyView";
 import { BunkerGame } from "@/components/games/BunkerGame";
 import { MafiaGame } from "@/components/games/MafiaGame";
 import { EmpireGame } from "@/components/games/EmpireGame";
-import { saveRoomSession, useRoomSocket } from "@/hooks/useRoomSocket";
+import { getOrCreateClientId, saveRoomSession, useRoomSocket } from "@/hooks/useRoomSocket";
 import { unlockAudioAndSpeech } from "@/lib/voiceNarrator";
 import { OnlineChatPanel } from "@/components/chat/OnlineChatPanel";
 
@@ -24,6 +24,8 @@ export function RoomClient() {
     error,
     setError,
     closedMessage,
+    kickedMessage,
+    notice,
     needsJoin,
     markRoomClosed,
     connectWithToken,
@@ -37,6 +39,9 @@ export function RoomClient() {
   const [privacyHidden, setPrivacyHidden] = useState(false);
   const [tvMode, setTvMode] = useState(false);
   const [passShieldOpen, setPassShieldOpen] = useState(false);
+  const [hostRosterOpen, setHostRosterOpen] = useState(false);
+  const [kickConfirmTargetId, setKickConfirmTargetId] = useState<string | null>(null);
+  const [kicking, setKicking] = useState(false);
 
   const prevStatusRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
@@ -52,10 +57,22 @@ export function RoomClient() {
     };
   }, [state?.room.gameTypeCode]);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
-  };
+    setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  useEffect(() => {
+    if (kickedMessage) {
+      router.replace("/");
+    }
+  }, [kickedMessage, router]);
+
+  useEffect(() => {
+    if (notice?.text) {
+      showToast(notice.text);
+    }
+  }, [notice, showToast]);
 
   const handleDirectJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,7 +85,10 @@ export function RoomClient() {
       const res = await fetch(`/api/rooms/${code}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ nickname: joinNickname.trim() }),
+        body: JSON.stringify({
+          nickname: joinNickname.trim(),
+          clientId: getOrCreateClientId(),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -97,6 +117,21 @@ export function RoomClient() {
   const handleRemoveLocalPlayer = async (playerId: string) => {
     const res = await emitWithAck("room:remove-local-player", { playerId });
     if (!res.ok && res.error) showToast(res.error);
+  };
+
+  const handleKickPlayer = async (playerId: string) => {
+    setKicking(true);
+    try {
+      const res = await emitWithAck("room:kick-player", { playerId });
+      if (!res.ok && res.error) {
+        showToast(res.error);
+      } else if (res.note) {
+        showToast(res.note);
+      }
+    } finally {
+      setKicking(false);
+      setKickConfirmTargetId(null);
+    }
   };
 
   const handleSwitchPassPlayer = useCallback(
@@ -165,6 +200,7 @@ export function RoomClient() {
   const handleStartGame = async () => {
     const res = await emitWithAck("room:start");
     if (!res.ok && res.error) showToast(res.error);
+    else if (res.note) showToast(res.note);
   };
 
   const handlePlayAgain = async () => {
@@ -221,6 +257,10 @@ export function RoomClient() {
       </div>
     );
   }
+
+  const kickConfirmTarget = state?.players.find((p) => p.id === kickConfirmTargetId) ?? null;
+  const offlineOrReconnectingCount =
+    state?.players.filter((p) => !p.isHost && p.connectionStatus !== "online").length ?? 0;
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -315,6 +355,89 @@ export function RoomClient() {
         }`}
       >
         <main className="flex-1 min-w-0">
+        {/* Host In-Game Player / Kick Panel (Online / In-Person) */}
+        {state &&
+          state.me.isHost &&
+          state.room.statusCode === "IN_PROGRESS" &&
+          state.room.playModeCode !== "PASS_AND_PLAY" && (
+            <div className="pact-surface rounded-2xl p-3 mb-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setHostRosterOpen((v) => !v)}
+                  className="flex items-center gap-2 text-xs font-bold cursor-pointer"
+                >
+                  <Users className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                  <span>Управление участниками ({state.players.length})</span>
+                  {offlineOrReconnectingCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-500/20 text-rose-300">
+                      {offlineOrReconnectingCount} не в сети
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHostRosterOpen((v) => !v)}
+                  className="pact-well px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer"
+                >
+                  {hostRosterOpen ? "Скрыть" : "Открыть"}
+                </button>
+              </div>
+              {hostRosterOpen && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 pt-1">
+                  {state.players.map((p) => {
+                    const status = p.connectionStatus;
+                    return (
+                      <div
+                        key={p.id}
+                        className={`pact-well rounded-xl px-3 py-2 flex items-center justify-between gap-2 ${
+                          status === "offline" ? "opacity-70" : ""
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              status === "online"
+                                ? "bg-emerald-400"
+                                : status === "reconnecting"
+                                  ? "bg-amber-400 animate-pulse"
+                                  : "bg-slate-500"
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold truncate">
+                              {p.nickname}
+                              {!p.isAlive ? " (выбыл)" : ""}
+                            </div>
+                            <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                              {p.isHost
+                                ? "Хост"
+                                : status === "online"
+                                  ? "В сети"
+                                  : status === "reconnecting"
+                                    ? "Переподключается..."
+                                    : "Оффлайн"}
+                            </div>
+                          </div>
+                        </div>
+                        {!p.isHost && (
+                          <button
+                            type="button"
+                            onClick={() => setKickConfirmTargetId(p.id)}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <UserX className="w-3.5 h-3.5" />
+                            <span>Кикнуть</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
         {/* Pass & Play Player Switcher Bar */}
         {isPassAndPlayGame && state && (
           <div className="pact-surface rounded-2xl p-3 mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -406,6 +529,7 @@ export function RoomClient() {
             onUpdateSettings={handleUpdateSettings}
             onAddLocalPlayer={handleAddLocalPlayer}
             onRemoveLocalPlayer={handleRemoveLocalPlayer}
+            onKickPlayer={handleKickPlayer}
             onStartGame={handleStartGame}
             onCloseRoom={handleCloseRoom}
           />
@@ -446,6 +570,42 @@ export function RoomClient() {
           />
         )}
       </div>
+
+      {kickConfirmTarget && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="pact-surface rounded-3xl p-6 max-w-sm w-full space-y-4">
+            <h2 className="font-display text-lg font-extrabold">
+              Исключить игрока {kickConfirmTarget.nickname} из текущей партии?
+            </h2>
+            <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+              Игрок будет удалён из матча, его ходы и голоса будут пересчитаны автоматически.
+              {kickConfirmTarget.connectionStatus === "reconnecting" && (
+                <span className="block mt-2 text-amber-300 font-semibold">
+                  Внимание: игрок сейчас переподключается — возможно, он вернётся через несколько секунд.
+                </span>
+              )}
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={kicking}
+                onClick={() => setKickConfirmTargetId(null)}
+                className="pact-well py-3 rounded-2xl text-xs font-bold cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                disabled={kicking}
+                onClick={() => void handleKickPlayer(kickConfirmTarget.id)}
+                className="py-3 rounded-2xl text-xs font-bold bg-rose-500 text-white hover:bg-rose-600 cursor-pointer"
+              >
+                {kicking ? "Исключаем..." : "Исключить"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <RulesModal
         open={rulesOpen}

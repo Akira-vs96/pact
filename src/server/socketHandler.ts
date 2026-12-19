@@ -5,9 +5,11 @@ import { prisma } from "@/lib/prisma";
 import { cleanupIfFinishedAndEmpty, cleanupRoomImmediately } from "./cleanup";
 import { buildPlayerRoomState } from "./stateProjection";
 import {
+  autoRevealBunkerCard,
   beginBunkerRevealPhase,
   BUNKER_VOTE_DURATION_SEC,
   castBunkerVote,
+  handleBunkerPlayerKicked,
   resolveBunkerVote,
   revealBunkerCard,
   startBunkerGame,
@@ -16,9 +18,11 @@ import {
 import {
   advanceMafiaPhase,
   castMafiaVote,
+  handleMafiaPlayerKicked,
   MAFIA_VOTE_DURATION_SEC,
   nominateMafiaPlayer,
   resolveMafiaDayVote,
+  resolveMafiaNight,
   resolveMafiaNightNextPassViewerId,
   startMafiaGame,
   submitMafiaNightAction,
@@ -29,12 +33,28 @@ import {
   finishEmpireFlash,
   finishEmpireLiveGame,
   guessEmpireWord,
+  handleEmpirePlayerKicked,
   requestEmpireRewatch,
   startEmpireGame,
   submitEmpireWord,
   voteEmpireRewatch,
 } from "./engines/empireEngine";
 import { AVATAR_PALETTE } from "./engines/helpers";
+import {
+  banPlayerFromRoom,
+  cancelHostTransfer,
+  clearPlayerPresence,
+  clearRoomPresence,
+  getActiveSocketCount,
+  getPlayerClientId,
+  getPlayerConnectionStatus,
+  isBannedFromRoom,
+  markPlayerReconnecting,
+  MIN_PLAYERS_BY_GAME,
+  registerPlayerSocket,
+  scheduleHostTransfer,
+  unregisterPlayerSocket,
+} from "./roomPresence";
 
 interface SocketMeta {
   roomId: string;
@@ -190,30 +210,115 @@ function scheduleVoteDeadline(
       if (expectedPhase === "MAFIA_VOTE") {
         await resolveMafiaDayVote(roomId);
         await broadcastRoomState(io, roomId);
+        await schedulePhaseTimer(io, roomId);
         return;
       }
 
-      const res = await resolveBunkerVote(roomId, roundTimerSec);
+      await resolveBunkerVote(roomId, roundTimerSec);
       await broadcastRoomState(io, roomId);
-      if (res.nextPhaseCode === "BUNKER_TIEBREAK" || res.nextPhaseCode === "BUNKER_VOTE") {
-        const nextGs = await prisma.gameState.findUnique({
-          where: { roomId },
-          select: { roundNumber: true },
-        });
-        scheduleVoteDeadline(
-          io,
-          roomId,
-          res.nextPhaseCode,
-          nextGs?.roundNumber ?? expectedRound,
-          roundTimerSec,
-          BUNKER_VOTE_DURATION_SEC * 1000
-        );
-      }
+      await schedulePhaseTimer(io, roomId);
     } catch (err) {
       console.error("[VoteTimer] auto-resolve error:", err);
     }
   }, Math.max(1000, durationMs));
   roomTimers.set(roomId, t);
+}
+
+async function schedulePhaseTimer(io: SocketIOServer, roomId: string) {
+  const [room, gs] = await Promise.all([
+    prisma.room.findUnique({
+      where: { id: roomId },
+      select: { playModeCode: true, roundTimerSec: true, statusCode: true },
+    }),
+    prisma.gameState.findUnique({
+      where: { roomId },
+      select: { phaseCode: true, roundNumber: true, activePlayerId: true, phaseEndsAt: true },
+    }),
+  ]);
+
+  if (!room || !gs || room.statusCode !== "IN_PROGRESS" || room.playModeCode === "PASS_AND_PLAY") {
+    clearRoomTimer(roomId);
+    return;
+  }
+
+  if (gs.phaseCode === "BUNKER_VOTE" || gs.phaseCode === "BUNKER_TIEBREAK") {
+    const ms = gs.phaseEndsAt
+      ? Math.max(1000, gs.phaseEndsAt.getTime() - Date.now())
+      : BUNKER_VOTE_DURATION_SEC * 1000;
+    scheduleVoteDeadline(io, roomId, gs.phaseCode, gs.roundNumber, room.roundTimerSec, ms);
+    return;
+  }
+
+  if (gs.phaseCode === "BUNKER_REVEAL" && gs.activePlayerId) {
+    clearRoomTimer(roomId);
+    const expectedRound = gs.roundNumber;
+    const expectedActive = gs.activePlayerId;
+    const ms = gs.phaseEndsAt
+      ? Math.max(1000, gs.phaseEndsAt.getTime() - Date.now())
+      : room.roundTimerSec * 1000;
+    const t = setTimeout(async () => {
+      try {
+        await autoRevealBunkerCard(roomId, expectedRound, expectedActive, room.roundTimerSec);
+        await broadcastRoomState(io, roomId);
+        await schedulePhaseTimer(io, roomId);
+      } catch (err) {
+        console.error("[BunkerTimer] auto-reveal error:", err);
+      }
+    }, ms);
+    roomTimers.set(roomId, t);
+    return;
+  }
+
+  if (gs.phaseCode === "MAFIA_VOTE") {
+    const ms = gs.phaseEndsAt
+      ? Math.max(1000, gs.phaseEndsAt.getTime() - Date.now())
+      : MAFIA_VOTE_DURATION_SEC * 1000;
+    scheduleVoteDeadline(io, roomId, "MAFIA_VOTE", gs.roundNumber, room.roundTimerSec, ms);
+    return;
+  }
+
+  if (gs.phaseCode === "MAFIA_NIGHT") {
+    clearRoomTimer(roomId);
+    const expectedRound = gs.roundNumber;
+    const ms = gs.phaseEndsAt
+      ? Math.max(1000, gs.phaseEndsAt.getTime() - Date.now())
+      : 45_000;
+    const t = setTimeout(async () => {
+      try {
+        const current = await prisma.gameState.findUnique({ where: { roomId } });
+        if (!current || current.phaseCode !== "MAFIA_NIGHT" || current.roundNumber !== expectedRound) {
+          return;
+        }
+        await resolveMafiaNight(roomId);
+        await broadcastRoomState(io, roomId);
+        await schedulePhaseTimer(io, roomId);
+      } catch (err) {
+        console.error("[MafiaTimer] night auto-resolve error:", err);
+      }
+    }, ms);
+    roomTimers.set(roomId, t);
+    return;
+  }
+
+  clearRoomTimer(roomId);
+}
+
+async function kickSocketsForPlayer(
+  io: SocketIOServer,
+  roomId: string,
+  playerId: string,
+  message: string
+) {
+  const sockets = await io.in(roomId).fetchSockets();
+  for (const s of sockets) {
+    const m = socketMetaMap.get(s.id);
+    if (m && m.roomId === roomId && m.playerId === playerId) {
+      s.emit("room:kicked", { message });
+      socketMetaMap.delete(s.id);
+      s.leave(roomId);
+      s.disconnect(true);
+    }
+  }
 }
 
 const DEFAULT_SUB_MODE: Record<"BUNKER" | "MAFIA" | "EMPIRE", string> = {
@@ -225,6 +330,7 @@ const DEFAULT_SUB_MODE: Record<"BUNKER" | "MAFIA" | "EMPIRE", string> = {
 const joinSchema = z.object({
   code: z.string().trim().length(4),
   sessionToken: z.string().min(8).max(64),
+  clientId: z.string().max(64).optional(),
 });
 
 const settingsSchema = z.object({
@@ -243,7 +349,7 @@ const settingsSchema = z.object({
 
 export function registerSocketHandlers(io: SocketIOServer) {
   io.on("connection", (socket: Socket) => {
-    socket.on("room:rejoin", async (rawPayload, ack?: (res: { ok: boolean; error?: string; roomClosed?: boolean }) => void) => {
+    socket.on("room:rejoin", async (rawPayload, ack?: (res: { ok: boolean; error?: string; roomClosed?: boolean; kicked?: boolean }) => void) => {
       try {
         const parsed = joinSchema.safeParse(rawPayload);
         if (!parsed.success) {
@@ -272,8 +378,21 @@ export function registerSocketHandlers(io: SocketIOServer) {
             });
             return;
           }
+          if (isBannedFromRoom(existingRoom.id, { clientId: parsed.data.clientId })) {
+            ack?.({
+              ok: false,
+              kicked: true,
+              error: "Вы были исключены из этой комнаты хостом.",
+            });
+            return;
+          }
           ack?.({ ok: false, error: "Сессия не найдена или комната уже закрыта." });
           return;
+        }
+
+        registerPlayerSocket(player.id, socket.id, parsed.data.clientId);
+        if (player.room.hostPlayerId === player.id) {
+          cancelHostTransfer(player.roomId);
         }
 
         await prisma.sessionPlayer.update({
@@ -475,36 +594,103 @@ export function registerSocketHandlers(io: SocketIOServer) {
       }
     });
 
-    socket.on("room:remove-local-player", async (rawPayload, ack?: (res: { ok: boolean; error?: string }) => void) => {
-      try {
-        const meta = socketMetaMap.get(socket.id);
-        if (!meta) return;
+    const executeKick = async (
+      socketRef: Socket,
+      targetId: string,
+      ack?: (res: { ok: boolean; error?: string; note?: string }) => void
+    ) => {
+      const meta = socketMetaMap.get(socketRef.id);
+      if (!meta) return;
 
-        const room = await prisma.room.findUnique({ where: { id: meta.roomId } });
-        if (!room || room.hostPlayerId !== meta.playerId || room.statusCode !== "LOBBY") {
-          ack?.({ ok: false, error: "Удалять игроков может только хост в лобби." });
-          return;
-        }
+      const room = await prisma.room.findUnique({ where: { id: meta.roomId } });
+      if (!room || room.hostPlayerId !== meta.playerId) {
+        ack?.({ ok: false, error: "Исключать игроков может только хост." });
+        return;
+      }
 
-        const targetId = String((rawPayload as { playerId?: string })?.playerId ?? "");
-        if (!targetId || targetId === meta.playerId) {
-          ack?.({ ok: false, error: "Нельзя удалить хоста." });
-          return;
-        }
+      if (!targetId || targetId === meta.playerId) {
+        ack?.({ ok: false, error: "Нельзя исключить самого себя." });
+        return;
+      }
 
-        await prisma.sessionPlayer.deleteMany({
-          where: { id: targetId, roomId: room.id, isHost: false },
+      const target = await prisma.sessionPlayer.findFirst({
+        where: { id: targetId, roomId: room.id },
+      });
+      if (!target) {
+        ack?.({ ok: false, error: "Игрок не найден." });
+        return;
+      }
+
+      if (room.playModeCode !== "PASS_AND_PLAY") {
+        banPlayerFromRoom(room.id, {
+          clientId: getPlayerClientId(target.id),
+          nickname: target.nickname,
         });
+        await kickSocketsForPlayer(io, room.id, target.id, "Вы были исключены хостом.");
+        clearPlayerPresence(target.id);
+      }
 
-        if (meta.passViewerId === targetId) {
-          meta.passViewerId = meta.playerId;
+      if (meta.passViewerId === targetId) {
+        meta.passViewerId = meta.playerId;
+      }
+
+      if (room.statusCode === "LOBBY" || room.statusCode === "FINISHED") {
+        await prisma.sessionPlayer.deleteMany({
+          where: { id: target.id, roomId: room.id, isHost: false },
+        });
+        const note = `Игрок ${target.nickname} исключён хостом.`;
+        if (room.playModeCode !== "PASS_AND_PLAY") {
+          io.to(room.id).emit("room:notice", { message: note });
         }
-
-        ack?.({ ok: true });
+        ack?.({ ok: true, note });
         await broadcastRoomState(io, room.id);
+        return;
+      }
+
+      // IN_PROGRESS kick
+      let note = `Игрок ${target.nickname} исключён хостом.`;
+      if (room.gameTypeCode === "BUNKER") {
+        const res = await handleBunkerPlayerKicked(room.id, target.id, room.roundTimerSec);
+        note = res.note;
+        await schedulePhaseTimer(io, room.id);
+      } else if (room.gameTypeCode === "MAFIA") {
+        const res = await handleMafiaPlayerKicked(room.id, target.id);
+        note = res.note;
+        await schedulePhaseTimer(io, room.id);
+      } else if (room.gameTypeCode === "EMPIRE") {
+        const res = await handleEmpirePlayerKicked(room.id, target.id);
+        note = res.note;
+        if (res.startEmpireFlow) {
+          scheduleEmpireFlow(io, room.id);
+        } else if (res.startRewatchHide) {
+          scheduleEmpireRewatchHide(io, room.id);
+        } else {
+          await schedulePhaseTimer(io, room.id);
+        }
+      }
+
+      io.to(room.id).emit("room:notice", { message: note });
+      ack?.({ ok: true, note });
+      await broadcastRoomState(io, room.id);
+    };
+
+    socket.on("room:remove-local-player", async (rawPayload, ack?: (res: { ok: boolean; error?: string; note?: string }) => void) => {
+      try {
+        const targetId = String((rawPayload as { playerId?: string })?.playerId ?? "");
+        await executeKick(socket, targetId, ack);
       } catch (err) {
         console.error("[Socket] remove-local-player error:", err);
         ack?.({ ok: false, error: "Не удалось удалить игрока." });
+      }
+    });
+
+    socket.on("room:kick-player", async (rawPayload, ack?: (res: { ok: boolean; error?: string; note?: string }) => void) => {
+      try {
+        const targetId = String((rawPayload as { playerId?: string })?.playerId ?? "");
+        await executeKick(socket, targetId, ack);
+      } catch (err) {
+        console.error("[Socket] kick-player error:", err);
+        ack?.({ ok: false, error: "Не удалось исключить игрока." });
       }
     });
 
@@ -540,15 +726,69 @@ export function registerSocketHandlers(io: SocketIOServer) {
       }
     });
 
-    socket.on("room:start", async (ack?: (res: { ok: boolean; error?: string }) => void) => {
+    socket.on("room:start", async (ack?: (res: { ok: boolean; error?: string; note?: string }) => void) => {
       try {
         const meta = socketMetaMap.get(socket.id);
         if (!meta) return;
 
-        const room = await prisma.room.findUnique({ where: { id: meta.roomId } });
+        const room = await prisma.room.findUnique({
+          where: { id: meta.roomId },
+          include: { players: { orderBy: { seatOrder: "asc" } } },
+        });
         if (!room || room.hostPlayerId !== meta.playerId) {
           ack?.({ ok: false, error: "Запустить игру может только хост." });
           return;
+        }
+
+        let startNote: string | undefined;
+
+        if (room.playModeCode !== "PASS_AND_PLAY") {
+          const withStatus = room.players.map((p) => ({
+            player: p,
+            status: getPlayerConnectionStatus(p),
+          }));
+
+          const reconnectingPlayers = withStatus.filter((w) => w.status === "reconnecting");
+          if (reconnectingPlayers.length > 0) {
+            const names = reconnectingPlayers.map((w) => w.player.nickname).join(", ");
+            ack?.({
+              ok: false,
+              error: `Игрок ${names} переподключается — подождите пару секунд или исключите его.`,
+            });
+            return;
+          }
+
+          const onlinePlayers = withStatus.filter((w) => w.status === "online");
+          const offlinePlayers = withStatus.filter((w) => w.status === "offline" && !w.player.isHost);
+          const minRequired =
+            MIN_PLAYERS_BY_GAME[room.gameTypeCode as "BUNKER" | "MAFIA" | "EMPIRE"] ?? 3;
+
+          if (onlinePlayers.length < minRequired) {
+            ack?.({
+              ok: false,
+              error: `Для игры нужно минимум ${minRequired} онлайн-игроков (сейчас в сети: ${onlinePlayers.length}).`,
+            });
+            return;
+          }
+
+          if (offlinePlayers.length > 0) {
+            const offlineIds = offlinePlayers.map((w) => w.player.id);
+            const offlineNames = offlinePlayers.map((w) => w.player.nickname).join(", ");
+            for (const w of offlinePlayers) {
+              await kickSocketsForPlayer(
+                io,
+                room.id,
+                w.player.id,
+                "Вы были отключены и удалены перед стартом партии."
+              );
+              clearPlayerPresence(w.player.id);
+            }
+            await prisma.sessionPlayer.deleteMany({
+              where: { id: { in: offlineIds }, roomId: room.id },
+            });
+            startNote = `Оффлайн-игроки удалены перед стартом: ${offlineNames}.`;
+            io.to(room.id).emit("room:notice", { message: startNote });
+          }
         }
 
         clearRoomTimer(room.id);
@@ -569,9 +809,11 @@ export function registerSocketHandlers(io: SocketIOServer) {
           if (firstPlayer) {
             meta.passViewerId = firstPlayer.id;
           }
+        } else {
+          await schedulePhaseTimer(io, room.id);
         }
 
-        ack?.({ ok: true });
+        ack?.({ ok: true, note: startNote });
         await broadcastRoomState(io, meta.roomId);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Не удалось запустить игру.";
@@ -613,6 +855,8 @@ export function registerSocketHandlers(io: SocketIOServer) {
           });
         });
 
+        meta.passViewerId = meta.playerId;
+
         ack?.({ ok: true });
         await broadcastRoomState(io, meta.roomId);
       } catch (err) {
@@ -633,6 +877,14 @@ export function registerSocketHandlers(io: SocketIOServer) {
         }
 
         clearRoomTimer(room.id);
+        const players = await prisma.sessionPlayer.findMany({
+          where: { roomId: meta.roomId },
+          select: { id: true },
+        });
+        clearRoomPresence(
+          room.id,
+          players.map((p) => p.id)
+        );
         io.to(meta.roomId).emit("room:closed", {
           message: "Хост закрыл комнату. Все данные сессии удалены.",
         });
@@ -682,6 +934,7 @@ export function registerSocketHandlers(io: SocketIOServer) {
         if (action === "bunker:begin-reveal") {
           if (room.hostPlayerId !== meta.playerId) throw new Error("Только хост может начать раунд.");
           await beginBunkerRevealPhase(room.id, room.roundTimerSec);
+          await schedulePhaseTimer(io, room.id);
         } else if (action === "bunker:reveal-card") {
           await revealBunkerCard(
             room.id,
@@ -689,28 +942,7 @@ export function registerSocketHandlers(io: SocketIOServer) {
             String(payload.playerCardId ?? ""),
             room.roundTimerSec
           );
-          const gsAfter = await prisma.gameState.findUnique({
-            where: { roomId: room.id },
-            select: { phaseCode: true, roundNumber: true, phaseEndsAt: true },
-          });
-          if (
-            room.playModeCode !== "PASS_AND_PLAY" &&
-            (gsAfter?.phaseCode === "BUNKER_VOTE" || gsAfter?.phaseCode === "BUNKER_TIEBREAK")
-          ) {
-            const ms = gsAfter.phaseEndsAt
-              ? Math.max(1000, gsAfter.phaseEndsAt.getTime() - Date.now())
-              : BUNKER_VOTE_DURATION_SEC * 1000;
-            scheduleVoteDeadline(
-              io,
-              room.id,
-              gsAfter.phaseCode,
-              gsAfter.roundNumber,
-              room.roundTimerSec,
-              ms
-            );
-          } else {
-            clearRoomTimer(room.id);
-          }
+          await schedulePhaseTimer(io, room.id);
         } else if (action === "bunker:use-special") {
           await useBunkerSpecialCard(
             room.id,
@@ -730,52 +962,13 @@ export function registerSocketHandlers(io: SocketIOServer) {
           } else if (res.eliminatedNickname) {
             note = `Изгнан: ${res.eliminatedNickname}`;
           }
-          const gsAfter = await prisma.gameState.findUnique({
-            where: { roomId: room.id },
-            select: { phaseCode: true, roundNumber: true, phaseEndsAt: true },
-          });
-          if (
-            room.playModeCode !== "PASS_AND_PLAY" &&
-            (gsAfter?.phaseCode === "BUNKER_VOTE" || gsAfter?.phaseCode === "BUNKER_TIEBREAK")
-          ) {
-            const ms = gsAfter.phaseEndsAt
-              ? Math.max(1000, gsAfter.phaseEndsAt.getTime() - Date.now())
-              : BUNKER_VOTE_DURATION_SEC * 1000;
-            scheduleVoteDeadline(
-              io,
-              room.id,
-              gsAfter.phaseCode,
-              gsAfter.roundNumber,
-              room.roundTimerSec,
-              ms
-            );
-          } else {
-            clearRoomTimer(room.id);
-          }
+          await schedulePhaseTimer(io, room.id);
         }
         // MAFIA ACTIONS
         else if (action === "mafia:next-phase") {
           if (room.hostPlayerId !== meta.playerId) throw new Error("Только хост может переключать фазу.");
           await advanceMafiaPhase(room.id, room.roundTimerSec);
-          const gsAfter = await prisma.gameState.findUnique({
-            where: { roomId: room.id },
-            select: { phaseCode: true, roundNumber: true, phaseEndsAt: true },
-          });
-          if (room.playModeCode !== "PASS_AND_PLAY" && gsAfter?.phaseCode === "MAFIA_VOTE") {
-            const ms = gsAfter.phaseEndsAt
-              ? Math.max(1000, gsAfter.phaseEndsAt.getTime() - Date.now())
-              : MAFIA_VOTE_DURATION_SEC * 1000;
-            scheduleVoteDeadline(
-              io,
-              room.id,
-              "MAFIA_VOTE",
-              gsAfter.roundNumber,
-              room.roundTimerSec,
-              ms
-            );
-          } else {
-            clearRoomTimer(room.id);
-          }
+          await schedulePhaseTimer(io, room.id);
         } else if (action === "mafia:nominate") {
           await nominateMafiaPlayer(room.id, actorId, String(payload.targetPlayerId ?? ""));
         } else if (action === "mafia:vote") {
@@ -783,27 +976,10 @@ export function registerSocketHandlers(io: SocketIOServer) {
           if (res.expired) {
             note = "Время голосования вышло — итоги подведены.";
           }
-          const gsAfter = await prisma.gameState.findUnique({
-            where: { roomId: room.id },
-            select: { phaseCode: true, roundNumber: true, phaseEndsAt: true },
-          });
-          if (room.playModeCode !== "PASS_AND_PLAY" && gsAfter?.phaseCode === "MAFIA_VOTE") {
-            const ms = gsAfter.phaseEndsAt
-              ? Math.max(1000, gsAfter.phaseEndsAt.getTime() - Date.now())
-              : MAFIA_VOTE_DURATION_SEC * 1000;
-            scheduleVoteDeadline(
-              io,
-              room.id,
-              "MAFIA_VOTE",
-              gsAfter.roundNumber,
-              room.roundTimerSec,
-              ms
-            );
-          } else {
-            clearRoomTimer(room.id);
-          }
+          await schedulePhaseTimer(io, room.id);
         } else if (action === "mafia:night-action") {
           await submitMafiaNightAction(room.id, actorId, String(payload.targetPlayerId ?? ""));
+          await schedulePhaseTimer(io, room.id);
         } else if (action === "mafia:night-sleep") {
           await submitMafiaNightSleep(room.id, actorId);
         }
@@ -865,27 +1041,100 @@ export function registerSocketHandlers(io: SocketIOServer) {
       if (!meta) return;
       socketMetaMap.delete(socket.id);
 
+      const remainingSockets = unregisterPlayerSocket(meta.playerId, socket.id);
+      if (remainingSockets > 0) {
+        return;
+      }
+
       try {
         const room = await prisma.room.findUnique({
           where: { id: meta.roomId },
-          select: { playModeCode: true, hostPlayerId: true },
+          select: { playModeCode: true, hostPlayerId: true, statusCode: true },
         });
-        if (room?.playModeCode === "PASS_AND_PLAY" && room.hostPlayerId === meta.playerId) {
+        if (!room) return;
+
+        if (room.playModeCode === "PASS_AND_PLAY" && room.hostPlayerId === meta.playerId) {
           await prisma.sessionPlayer.updateMany({
             where: { roomId: meta.roomId },
             data: { isConnected: false, lastSeenAt: new Date() },
           });
-        } else {
-          await prisma.sessionPlayer.updateMany({
-            where: { id: meta.playerId },
-            data: { isConnected: false, lastSeenAt: new Date() },
-          });
+          const purged = await cleanupIfFinishedAndEmpty(meta.roomId);
+          if (purged) {
+            clearRoomTimer(meta.roomId);
+            clearRoomPresence(meta.roomId);
+          } else {
+            await broadcastRoomState(io, meta.roomId);
+          }
+          return;
         }
-        const purged = await cleanupIfFinishedAndEmpty(meta.roomId);
-        if (!purged) {
-          await broadcastRoomState(io, meta.roomId);
-        } else {
-          clearRoomTimer(meta.roomId);
+
+        // Start reconnect grace period (reconnecting -> offline after RECONNECT_GRACE_MS)
+        markPlayerReconnecting(meta.playerId, async () => {
+          try {
+            if (getActiveSocketCount(meta.playerId) > 0) return;
+            await prisma.sessionPlayer.updateMany({
+              where: { id: meta.playerId },
+              data: { isConnected: false, lastSeenAt: new Date() },
+            });
+            const purged = await cleanupIfFinishedAndEmpty(meta.roomId);
+            if (purged) {
+              clearRoomTimer(meta.roomId);
+              clearRoomPresence(meta.roomId);
+            } else {
+              await broadcastRoomState(io, meta.roomId);
+            }
+          } catch (err) {
+            console.error("[Socket] grace-offline error:", err);
+          }
+        });
+
+        await broadcastRoomState(io, meta.roomId);
+
+        // Schedule automatic host transfer if the host stays offline for HOST_TRANSFER_MS
+        if (room.hostPlayerId === meta.playerId) {
+          scheduleHostTransfer(meta.roomId, async () => {
+            try {
+              if (getActiveSocketCount(meta.playerId) > 0) return;
+              const currentRoom = await prisma.room.findUnique({
+                where: { id: meta.roomId },
+                include: { players: { orderBy: { seatOrder: "asc" } } },
+              });
+              if (!currentRoom || currentRoom.hostPlayerId !== meta.playerId) return;
+
+              const onlineCandidates = currentRoom.players.filter(
+                (p) =>
+                  p.id !== meta.playerId &&
+                  getPlayerConnectionStatus(p) === "online"
+              );
+              const nextHost =
+                (currentRoom.statusCode === "IN_PROGRESS"
+                  ? onlineCandidates.find((p) => p.isAlive)
+                  : undefined) ?? onlineCandidates[0];
+              if (!nextHost) return;
+
+              await prisma.$transaction([
+                prisma.sessionPlayer.updateMany({
+                  where: { roomId: currentRoom.id },
+                  data: { isHost: false },
+                }),
+                prisma.sessionPlayer.update({
+                  where: { id: nextHost.id },
+                  data: { isHost: true },
+                }),
+                prisma.room.update({
+                  where: { id: currentRoom.id },
+                  data: { hostPlayerId: nextHost.id, lastActivityAt: new Date() },
+                }),
+              ]);
+
+              io.to(currentRoom.id).emit("room:notice", {
+                message: `Хост вышел из сети — права хоста переданы игроку ${nextHost.nickname}.`,
+              });
+              await broadcastRoomState(io, currentRoom.id);
+            } catch (err) {
+              console.error("[Socket] host-transfer error:", err);
+            }
+          });
         }
       } catch (err) {
         console.error("[Socket] disconnect cleanup error:", err);

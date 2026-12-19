@@ -3,9 +3,11 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { AVATAR_PALETTE } from "@/server/engines/helpers";
+import { isBannedFromRoom, registerPlayerClientId } from "@/server/roomPresence";
 
 const joinRoomSchema = z.object({
   nickname: z.string().trim().min(2, "Имя должно быть от 2 символов").max(24, "Максимум 24 символа"),
+  clientId: z.string().trim().max(64).optional(),
 });
 
 export async function GET(
@@ -75,6 +77,18 @@ export async function POST(
       );
     }
 
+    if (
+      isBannedFromRoom(room.id, {
+        clientId: parsed.data.clientId,
+        nickname: parsed.data.nickname,
+      })
+    ) {
+      return NextResponse.json(
+        { error: "Вы были исключены из этой комнаты хостом." },
+        { status: 403 }
+      );
+    }
+
     if (room.players.length >= room.gameType.maxPlayers) {
       return NextResponse.json({ error: "Комната заполнена." }, { status: 409 });
     }
@@ -105,6 +119,10 @@ export async function POST(
         isConnected: true,
       },
     });
+
+    if (parsed.data.clientId) {
+      registerPlayerClientId(player.id, parsed.data.clientId);
+    }
 
     await prisma.room.update({
       where: { id: room.id },
