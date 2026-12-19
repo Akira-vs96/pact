@@ -115,7 +115,7 @@ export function BunkerGame({
 
         <div className="flex items-center gap-2">
           <span className="text-xs font-bold px-2.5 py-1 rounded-lg pact-well">
-            Раунд {gs.roundNumber} • Мест: {bunker.slotsTotal}
+            Раунд {gs.roundNumber} ({bunker.isVotingRound ? "голосование" : "без изгнания"}) • Мест: {bunker.slotsTotal}
           </span>
           <CountdownTimer endsAt={gs.phaseEndsAt} />
         </div>
@@ -244,6 +244,12 @@ export function BunkerGame({
           <h3 className="font-display text-lg font-bold">Изучите катастрофу и свои карты</h3>
           <p className="text-sm" style={{ color: "var(--text-muted)" }}>
             В 1-м раунде каждый обязан вскрыть свою карту «Профессия» и доказать полезность.
+            {bunker.noVoteRounds > 0 && (
+              <>
+                {" "}
+                Первые {bunker.noVoteRounds === 1 ? "раунд" : `${bunker.noVoteRounds} раунда`} проходят без голосования — только вскрытие карт и обсуждение.
+              </>
+            )}
           </p>
           {isHost && (
             <button
@@ -275,7 +281,10 @@ export function BunkerGame({
             <div className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>
               {gs.roundNumber === 1
                 ? "В первом раунде обязательно вскрывается Профессия."
-                : "Выберите любую закрытую характеристику."}
+                : "Выберите любую закрытую характеристику."}{" "}
+              {!bunker.isVotingRound
+                ? "В этом раунде голосования нет — только вскрытие карт и обсуждение."
+                : "После круга вскрытия пройдёт тайное голосование."}
             </div>
           </div>
         </div>

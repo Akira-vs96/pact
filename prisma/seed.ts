@@ -307,38 +307,74 @@ async function main() {
   const allThemes = await prisma.empireTheme.findMany({ select: { id: true, title: true } });
   const themeIdByTitle = new Map(allThemes.map((t) => [t.title, t.id]));
 
-  // 13. Empire Bot Words (idempotent by themeId + wordNormalized)
+  // 13. Empire Bot Words (strict sync: delete stale/mismatched, insert missing, update flags)
   const existingBotWords = await prisma.empireBotWord.findMany({
-    select: { themeId: true, wordNormalized: true },
+    select: { id: true, themeId: true, wordDisplay: true, wordNormalized: true, isAdult: true },
   });
-  const existingBotKey = new Set(
-    existingBotWords.map((w) => `${w.themeId ?? "null"}::${w.wordNormalized}`)
+  const existingBotMap = new Map(
+    existingBotWords.map((w) => [`${w.themeId ?? "null"}::${w.wordNormalized}`, w])
   );
 
+  const desiredKeys = new Set<string>();
   const botWordsToCreate: {
     themeId: number | null;
     wordDisplay: string;
     wordNormalized: string;
     isAdult: boolean;
   }[] = [];
+  const botWordsToUpdate: { id: number; wordDisplay: string; isAdult: boolean }[] = [];
 
   for (const bw of EMPIRE_BOT_WORDS_SEED) {
-    const themeId = bw.themeTitle ? (themeIdByTitle.get(bw.themeTitle) ?? null) : null;
+    let themeId: number | null = null;
+    if (bw.themeTitle !== null) {
+      const resolvedId = themeIdByTitle.get(bw.themeTitle);
+      if (resolvedId === undefined) {
+        console.warn(`[Seed] Warning: Empire theme not found for bot word: "${bw.themeTitle}" -> "${bw.wordDisplay}"`);
+        continue;
+      }
+      themeId = resolvedId;
+    }
+
     const wordNormalized = normalizeWord(bw.wordDisplay);
     const key = `${themeId ?? "null"}::${wordNormalized}`;
-    if (!existingBotKey.has(key)) {
-      existingBotKey.add(key);
+    if (desiredKeys.has(key)) continue;
+    desiredKeys.add(key);
+
+    const existing = existingBotMap.get(key);
+    if (!existing) {
       botWordsToCreate.push({
         themeId,
         wordDisplay: bw.wordDisplay,
         wordNormalized,
         isAdult: bw.isAdult,
       });
+    } else if (existing.isAdult !== bw.isAdult || existing.wordDisplay !== bw.wordDisplay) {
+      botWordsToUpdate.push({
+        id: existing.id,
+        wordDisplay: bw.wordDisplay,
+        isAdult: bw.isAdult,
+      });
     }
   }
 
+  const staleIds = existingBotWords
+    .filter((w) => !desiredKeys.has(`${w.themeId ?? "null"}::${w.wordNormalized}`))
+    .map((w) => w.id);
+
+  if (staleIds.length > 0) {
+    await prisma.empireBotWord.deleteMany({ where: { id: { in: staleIds } } });
+    console.log(`Removed ${staleIds.length} stale/mismatched empire bot words.`);
+  }
+
   if (botWordsToCreate.length > 0) {
-    await prisma.empireBotWord.createMany({ data: botWordsToCreate });
+    await prisma.empireBotWord.createMany({ data: botWordsToCreate, skipDuplicates: true });
+  }
+
+  for (const u of botWordsToUpdate) {
+    await prisma.empireBotWord.update({
+      where: { id: u.id },
+      data: { wordDisplay: u.wordDisplay, isAdult: u.isAdult },
+    });
   }
 
   // Log final counts

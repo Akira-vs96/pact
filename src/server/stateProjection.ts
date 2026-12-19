@@ -7,7 +7,7 @@ import type {
   RoomStatePayload,
   RoomStatusCode,
 } from "@/lib/types";
-import { tallyBunkerVotes } from "./engines/bunkerEngine";
+import { getBunkerRoundPlan, isBunkerVotingRound, tallyBunkerVotes } from "./engines/bunkerEngine";
 import { getEmpireWordsPerPlayer } from "./engines/empireEngine";
 import { getDefaultMafiaConfig, getRequiredMafiaNightSteps } from "./engines/mafiaEngine";
 import { buildChatAuthForPlayer } from "./chatService";
@@ -124,6 +124,10 @@ export async function buildPlayerRoomState(
       tieCandidates = tallyBunkerVotes(stage1Votes).tiedCandidateIds;
     }
 
+    const bunkerSlotsTotal = gs.bunkerSlotsTotal ?? Math.max(1, Math.floor(room.players.length / 2));
+    const roundPlan = getBunkerRoundPlan(room.players.length, bunkerSlotsTotal);
+    const aliveCount = room.players.filter((p) => p.isAlive).length;
+
     bunker = {
       catastrophe: gs.bunkerCatastrophe
         ? {
@@ -144,7 +148,10 @@ export async function buildPlayerRoomState(
             problemDescription: gs.bunkerFacility.problemDescription,
           }
         : null,
-      slotsTotal: gs.bunkerSlotsTotal ?? Math.max(1, Math.floor(room.players.length / 2)),
+      slotsTotal: bunkerSlotsTotal,
+      isVotingRound: isBunkerVotingRound(gs.roundNumber, room.players.length, bunkerSlotsTotal),
+      noVoteRounds: roundPlan.noVoteRounds,
+      kicksRemaining: Math.max(0, aliveCount - bunkerSlotsTotal),
       categories: categoriesRows.map((c) => ({
         code: c.code,
         label: c.label,

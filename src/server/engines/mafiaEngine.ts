@@ -59,10 +59,25 @@ export interface NightResolution {
 }
 
 /**
- * Pure helper to build default Mafia role distribution for a given player count.
+ * Pure helper to build balanced default Mafia role distribution for a given player count (5-16).
  */
 export function getDefaultMafiaConfig(playerCount: number): Record<string, number> {
   if (playerCount <= 5) {
+    // 5 players: 1 Mafia, 1 Commissioner, 3 Civilians
+    return {
+      MAFIA: 1,
+      DON: 0,
+      COMMISSIONER: 1,
+      DOCTOR: 0,
+      MANIAC: 0,
+      COURTESAN: 0,
+      STRIPPER: 0,
+      LAWYER: 0,
+      WEREWOLF: 0,
+    };
+  }
+  if (playerCount === 6) {
+    // 6 players: 1 Mafia, 1 Commissioner, 1 Doctor, 3 Civilians
     return {
       MAFIA: 1,
       DON: 0,
@@ -75,7 +90,8 @@ export function getDefaultMafiaConfig(playerCount: number): Record<string, numbe
       WEREWOLF: 0,
     };
   }
-  if (playerCount <= 7) {
+  if (playerCount <= 8) {
+    // 7-8 players: 1 Mafia + 1 Don, 1 Commissioner, 1 Doctor, 3-4 Civilians
     return {
       MAFIA: 1,
       DON: 1,
@@ -89,6 +105,7 @@ export function getDefaultMafiaConfig(playerCount: number): Record<string, numbe
     };
   }
   if (playerCount <= 10) {
+    // 9-10 players: 2 Mafia + 1 Don, 1 Commissioner, 1 Doctor, 4-5 Civilians
     return {
       MAFIA: 2,
       DON: 1,
@@ -101,8 +118,23 @@ export function getDefaultMafiaConfig(playerCount: number): Record<string, numbe
       WEREWOLF: 0,
     };
   }
+  if (playerCount <= 12) {
+    // 11-12 players: 2 Mafia + 1 Don, 1 Commissioner, 1 Doctor, 1 Maniac, 5-6 Civilians
+    return {
+      MAFIA: 2,
+      DON: 1,
+      COMMISSIONER: 1,
+      DOCTOR: 1,
+      MANIAC: 1,
+      COURTESAN: 0,
+      STRIPPER: 0,
+      LAWYER: 0,
+      WEREWOLF: 0,
+    };
+  }
+  // 13-16 players: 3 Mafia + 1 Don, 1 Commissioner, 1 Doctor, 1 Maniac, 6-9 Civilians
   return {
-    MAFIA: 2,
+    MAFIA: 3,
     DON: 1,
     COMMISSIONER: 1,
     DOCTOR: 1,
@@ -120,7 +152,8 @@ export function getDefaultMafiaConfig(playerCount: number): Record<string, numbe
 export function resolveMafiaNightActions(
   actions: NightActionInput[],
   playerRoles: Record<string, string>,
-  playerNicknames: Record<string, string>
+  playerNicknames: Record<string, string>,
+  randomFn: () => number = Math.random
 ): NightResolution {
   const blockedSet = new Set<string>();
   const checkNotes: { actorPlayerId: string; note: string }[] = [];
@@ -150,6 +183,7 @@ export function resolveMafiaNightActions(
   }
 
   const mafiaVotes: Record<string, number> = {};
+  let donTarget: string | null = null;
   let maniacTarget: string | null = null;
   let doctorTarget: string | null = null;
 
@@ -158,6 +192,9 @@ export function resolveMafiaNightActions(
 
     if (act.roleCode === "MAFIA" || act.roleCode === "DON") {
       mafiaVotes[act.targetPlayerId] = (mafiaVotes[act.targetPlayerId] ?? 0) + 1;
+      if (act.roleCode === "DON") {
+        donTarget = act.targetPlayerId;
+      }
     } else if (act.roleCode === "MANIAC") {
       maniacTarget = act.targetPlayerId;
     } else if (act.roleCode === "DOCTOR") {
@@ -195,25 +232,33 @@ export function resolveMafiaNightActions(
   let mafiaTarget: string | null = null;
   const mafiaEntries = Object.entries(mafiaVotes);
   if (mafiaEntries.length > 0) {
-    mafiaEntries.sort((a, b) => b[1] - a[1]);
-    mafiaTarget = mafiaEntries[0][0];
+    const maxVotes = Math.max(...mafiaEntries.map(([, c]) => c));
+    const topTargets = mafiaEntries.filter(([, c]) => c === maxVotes).map(([id]) => id);
+    if (topTargets.length === 1) {
+      mafiaTarget = topTargets[0];
+    } else if (donTarget && topTargets.includes(donTarget)) {
+      mafiaTarget = donTarget;
+    } else {
+      const idx = Math.floor(randomFn() * topTargets.length);
+      mafiaTarget = topTargets[Math.min(Math.max(0, idx), topTargets.length - 1)];
+    }
   }
 
   const killedPlayerIds: string[] = [];
   const savedPlayerIds: string[] = [];
   const transformedPlayerIds: string[] = [];
 
-  // Process Mafia attack (Werewolf transforms instead of dying)
+  // Process Mafia attack (Doctor save takes priority; otherwise Werewolf transforms instead of dying)
   if (mafiaTarget) {
     const targetRole = playerRoles[mafiaTarget];
-    if (targetRole === "WEREWOLF") {
+    if (doctorTarget && doctorTarget === mafiaTarget) {
+      savedPlayerIds.push(mafiaTarget);
+    } else if (targetRole === "WEREWOLF") {
       transformedPlayerIds.push(mafiaTarget);
       checkNotes.push({
         actorPlayerId: mafiaTarget,
         note: "Мафия напала на вас — вы обратились и теперь играете за клан Мафии!",
       });
-    } else if (doctorTarget && doctorTarget === mafiaTarget) {
-      savedPlayerIds.push(mafiaTarget);
     } else {
       killedPlayerIds.push(mafiaTarget);
     }
@@ -259,6 +304,13 @@ export function resolveMafiaNightActions(
 export function checkMafiaWinCondition(
   alivePlayers: { id: string; roleCode: string }[]
 ): { finished: boolean; winnerSummary: string | null } {
+  if (alivePlayers.length === 0) {
+    return {
+      finished: true,
+      winnerSummary: "Ничья! В городе не осталось ни одного выжившего.",
+    };
+  }
+
   const mafiaAlive = alivePlayers.filter(
     (p) => p.roleCode === "MAFIA" || p.roleCode === "DON" || p.roleCode === "LAWYER"
   ).length;
@@ -279,7 +331,14 @@ export function checkMafiaWinCondition(
     };
   }
 
-  if (mafiaAlive > 0 && mafiaAlive >= townAlive + maniacAlive) {
+  if (mafiaAlive > 0 && maniacAlive === 0 && mafiaAlive >= townAlive) {
+    return {
+      finished: true,
+      winnerSummary: "Победа Мафии! Клан полностью захватил контроль над городом.",
+    };
+  }
+
+  if (mafiaAlive > 0 && maniacAlive > 0 && mafiaAlive > townAlive + maniacAlive) {
     return {
       finished: true,
       winnerSummary: "Победа Мафии! Клан полностью захватил контроль над городом.",
@@ -322,6 +381,15 @@ export async function startMafiaGame(roomId: string) {
   }
   if (!rolePool.includes("MAFIA") && !rolePool.includes("DON")) {
     rolePool.push("MAFIA");
+  }
+
+  const mafiaTeamCount = rolePool.filter(
+    (r) => r === "MAFIA" || r === "DON" || r === "LAWYER"
+  ).length;
+  if (mafiaTeamCount * 2 >= players.length) {
+    throw new Error(
+      "Слишком много ролей мафии для текущего числа игроков — партия закончится сразу. Уменьшите число мафии в настройках."
+    );
   }
 
   while (rolePool.length < players.length) {
@@ -462,6 +530,21 @@ export async function castMafiaVote(
     throw new Error("Некорректный голос.");
   }
 
+  const aliveNominations = await prisma.mafiaNomination.findMany({
+    where: {
+      roomId,
+      roundNumber: gs.roundNumber,
+      nominee: { isAlive: true },
+    },
+    select: { nomineePlayerId: true },
+  });
+  if (
+    aliveNominations.length > 0 &&
+    !aliveNominations.some((n) => n.nomineePlayerId === targetPlayerId)
+  ) {
+    throw new Error("Голосовать можно только за выдвинутых кандидатов.");
+  }
+
   await prisma.vote.upsert({
     where: {
       roomId_roundNumber_voteStage_voterPlayerId: {
@@ -519,7 +602,10 @@ export async function resolveMafiaDayVote(roomId: string) {
     }
   }
 
-  let note = "Днём город не смог договориться — все остались за столом.";
+  let note =
+    entries.length === 0
+      ? "Никто не проголосовал — все остались за столом."
+      : "Ничья на голосовании — город не смог договориться, никто не выбыл.";
   if (eliminatedId) {
     const elim = await prisma.sessionPlayer.update({
       where: { id: eliminatedId },
@@ -620,6 +706,9 @@ export async function submitMafiaNightAction(
   if (!NIGHT_ACTIVE_ROLES.includes(roleCode)) {
     throw new Error("Ваша роль спит ночью.");
   }
+  if (roleCode !== "DOCTOR" && roleCode !== "LAWYER" && actorId === targetPlayerId) {
+    throw new Error("Нельзя выбирать самого себя.");
+  }
 
   // Doctor cannot heal the same player two nights in a row
   if (roleCode === "DOCTOR" && gs.roundNumber > 1) {
@@ -632,7 +721,7 @@ export async function submitMafiaNightAction(
         },
       },
     });
-    if (prevHeal && prevHeal.targetPlayerId === targetPlayerId) {
+    if (prevHeal && prevHeal.actionType === "HEAL" && prevHeal.targetPlayerId === targetPlayerId) {
       throw new Error("Доктор не может лечить одного и того же игрока две ночи подряд.");
     }
   }
@@ -719,7 +808,7 @@ export async function submitMafiaNightSleep(roomId: string, actorId: string) {
 
 export async function resolveMafiaNight(roomId: string) {
   const gs = await prisma.gameState.findUnique({ where: { roomId } });
-  if (!gs) return;
+  if (!gs || gs.phaseCode !== "MAFIA_NIGHT") return;
 
   const players = await prisma.sessionPlayer.findMany({
     where: { roomId },
@@ -729,6 +818,7 @@ export async function resolveMafiaNight(roomId: string) {
     where: { roomId, roundNumber: gs.roundNumber },
   });
 
+  const aliveIdSet = new Set(players.filter((p) => p.isAlive).map((p) => p.id));
   const playerRoles: Record<string, string> = {};
   const playerNicknames: Record<string, string> = {};
   for (const p of players) {
@@ -738,7 +828,13 @@ export async function resolveMafiaNight(roomId: string) {
 
   const res = resolveMafiaNightActions(
     actions
-      .filter((a) => a.actionType !== "SLEEP" && a.actionType !== "INFO")
+      .filter(
+        (a) =>
+          a.actionType !== "SLEEP" &&
+          a.actionType !== "INFO" &&
+          aliveIdSet.has(a.actorPlayerId) &&
+          aliveIdSet.has(a.targetPlayerId)
+      )
       .map((a) => ({
         actorPlayerId: a.actorPlayerId,
         targetPlayerId: a.targetPlayerId,

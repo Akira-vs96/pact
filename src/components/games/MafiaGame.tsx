@@ -815,7 +815,7 @@ export function MafiaGame({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {alivePlayers
-                  .filter((p) => (myRoleCode === "DOCTOR" ? true : p.id !== me.id))
+                  .filter((p) => (myRoleCode === "DOCTOR" || myRoleCode === "LAWYER" ? true : p.id !== me.id))
                   .map((p) => {
                     const blocked =
                       myRoleCode === "DOCTOR" &&

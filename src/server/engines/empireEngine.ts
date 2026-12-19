@@ -23,6 +23,32 @@ export function getEmpireWordsPerPlayer(_subModeCode?: string | null): number {
   return 1;
 }
 
+/**
+ * Pure helper to randomly select up to `requestedCount` unique bot decoy words
+ * from a pre-filtered pool without duplicates or overflowing when the pool is smaller.
+ */
+export function selectEmpireBotWords(
+  pool: readonly { wordDisplay: string; wordNormalized: string }[],
+  existingNormalizedWords: ReadonlySet<string>,
+  requestedCount: number
+): { wordDisplay: string; wordNormalized: string }[] {
+  if (requestedCount <= 0 || pool.length === 0) return [];
+
+  const seen = new Set<string>(existingNormalizedWords);
+  const available: { wordDisplay: string; wordNormalized: string }[] = [];
+
+  for (const item of pool) {
+    if (seen.has(item.wordNormalized)) continue;
+    seen.add(item.wordNormalized);
+    available.push({
+      wordDisplay: item.wordDisplay,
+      wordNormalized: item.wordNormalized,
+    });
+  }
+
+  return shuffleArray(available).slice(0, requestedCount);
+}
+
 export async function startEmpireGame(roomId: string) {
   const room = await prisma.room.findUnique({ where: { id: roomId } });
   if (!room) throw new Error("Комната не найдена.");
@@ -158,41 +184,27 @@ export async function submitEmpireWord(
         )
       );
 
-      const adultFilter = room.allowAdult ? undefined : { isAdult: false };
-      const themeWords = gs.empireThemeId
-        ? await prisma.empireBotWord.findMany({
-            where: { themeId: gs.empireThemeId, ...adultFilter },
-          })
-        : [];
-      const generalWords = await prisma.empireBotWord.findMany({
-        where: adultFilter,
-      });
+      const adultFilter = room.allowAdult ? {} : { isAdult: false };
+      const hasCustomTheme = Boolean(gs.empireCustomTheme && gs.empireCustomTheme.trim().length > 0);
+      const pool =
+        !hasCustomTheme && gs.empireThemeId != null
+          ? await prisma.empireBotWord.findMany({
+              where: { themeId: gs.empireThemeId, ...adultFilter },
+              select: { wordDisplay: true, wordNormalized: true },
+            })
+          : await prisma.empireBotWord.findMany({
+              where: { themeId: null, ...adultFilter },
+              select: { wordDisplay: true, wordNormalized: true },
+            });
 
-      const candidates = [
-        ...shuffleArray(themeWords),
-        ...shuffleArray(generalWords),
-      ];
-
-      const botRows: {
-        roomId: string;
-        playerId: null;
-        wordDisplay: string;
-        wordNormalized: string;
-        isBot: boolean;
-      }[] = [];
-
-      for (const cand of candidates) {
-        if (botRows.length >= room.botWordsCount) break;
-        if (existingNorms.has(cand.wordNormalized)) continue;
-        existingNorms.add(cand.wordNormalized);
-        botRows.push({
-          roomId,
-          playerId: null,
-          wordDisplay: cand.wordDisplay,
-          wordNormalized: cand.wordNormalized,
-          isBot: true,
-        });
-      }
+      const picked = selectEmpireBotWords(pool, existingNorms, room.botWordsCount);
+      const botRows = picked.map((cand) => ({
+        roomId,
+        playerId: null,
+        wordDisplay: cand.wordDisplay,
+        wordNormalized: cand.wordNormalized,
+        isBot: true,
+      }));
 
       if (botRows.length > 0) {
         await prisma.empireSubmission.createMany({ data: botRows });

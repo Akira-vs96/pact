@@ -195,12 +195,16 @@ function scheduleVoteDeadline(
 
       const res = await resolveBunkerVote(roomId, roundTimerSec);
       await broadcastRoomState(io, roomId);
-      if (res.nextPhaseCode === "BUNKER_TIEBREAK") {
+      if (res.nextPhaseCode === "BUNKER_TIEBREAK" || res.nextPhaseCode === "BUNKER_VOTE") {
+        const nextGs = await prisma.gameState.findUnique({
+          where: { roomId },
+          select: { roundNumber: true },
+        });
         scheduleVoteDeadline(
           io,
           roomId,
-          "BUNKER_TIEBREAK",
-          expectedRound,
+          res.nextPhaseCode,
+          nextGs?.roundNumber ?? expectedRound,
           roundTimerSec,
           BUNKER_VOTE_DURATION_SEC * 1000
         );
@@ -362,17 +366,41 @@ export function registerSocketHandlers(io: SocketIOServer) {
           }
 
           if (empireThemeId !== undefined || empireCustomTheme !== undefined) {
+            const normalizedCustom =
+              empireCustomTheme !== undefined
+                ? empireCustomTheme && empireCustomTheme.trim().length > 0
+                  ? empireCustomTheme.trim()
+                  : null
+                : undefined;
+
+            const themePatch: {
+              empireThemeId?: number | null;
+              empireCustomTheme?: string | null;
+            } = {};
+
+            if (normalizedCustom && normalizedCustom.length > 0) {
+              themePatch.empireCustomTheme = normalizedCustom;
+              themePatch.empireThemeId = null;
+            } else {
+              if (empireThemeId !== undefined) {
+                themePatch.empireThemeId = empireThemeId;
+                if (empireThemeId !== null) {
+                  themePatch.empireCustomTheme = null;
+                }
+              }
+              if (normalizedCustom === null) {
+                themePatch.empireCustomTheme = null;
+              }
+            }
+
             await tx.gameState.upsert({
               where: { roomId: meta.roomId },
-              update: {
-                ...(empireThemeId !== undefined ? { empireThemeId } : {}),
-                ...(empireCustomTheme !== undefined ? { empireCustomTheme } : {}),
-              },
+              update: themePatch,
               create: {
                 roomId: meta.roomId,
                 phaseCode: "EMPIRE_SUBMIT",
-                empireThemeId: empireThemeId ?? null,
-                empireCustomTheme: empireCustomTheme ?? null,
+                empireThemeId: themePatch.empireThemeId ?? null,
+                empireCustomTheme: themePatch.empireCustomTheme ?? null,
               },
             });
           } else if (allowAdult === false) {

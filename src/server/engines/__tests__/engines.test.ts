@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   BUNKER_VOTE_DURATION_SEC,
   evaluateBunkerSurvival,
+  getBunkerRoundPlan,
+  isBunkerVotingRound,
   resolveBunkerSlots,
   tallyBunkerVotes,
 } from "../bunkerEngine";
@@ -13,7 +15,12 @@ import {
   resolveMafiaNightActions,
   resolveMafiaNightNextPassViewerId,
 } from "../mafiaEngine";
-import { absorbEmpireAllegiance, getEmpireWordsPerPlayer } from "../empireEngine";
+import {
+  absorbEmpireAllegiance,
+  getEmpireWordsPerPlayer,
+  selectEmpireBotWords,
+} from "../empireEngine";
+import { EMPIRE_BOT_WORDS_SEED, EMPIRE_THEMES_SEED } from "../../../../prisma/seedData/empireData";
 import { normalizeWord } from "../helpers";
 import { buildExpiredRoomsWhere } from "../../cleanup";
 
@@ -51,6 +58,43 @@ describe("Bunker Engine", () => {
     expect(resolveBunkerSlots(7, undefined)).toBe(3);
     expect(resolveBunkerSlots(8, 2)).toBe(2);
     expect(resolveBunkerSlots(4, 8)).toBe(3);
+  });
+
+  it("handles empty votes cleanly in tallyBunkerVotes", () => {
+    expect(tallyBunkerVotes([])).toEqual({
+      eliminatedPlayerId: null,
+      tiedCandidateIds: [],
+      counts: {},
+    });
+  });
+
+  it("builds adaptive Bunker round plans for 4..16 players and custom slots", () => {
+    const p4 = getBunkerRoundPlan(4, null);
+    expect(p4).toMatchObject({ totalPlayers: 4, slotsTotal: 2, kicksNeeded: 2, noVoteRounds: 2, plannedRounds: 4 });
+    expect(isBunkerVotingRound(1, 4, 2)).toBe(false);
+    expect(isBunkerVotingRound(2, 4, 2)).toBe(false);
+    expect(isBunkerVotingRound(3, 4, 2)).toBe(true);
+    expect(isBunkerVotingRound(4, 4, 2)).toBe(true);
+
+    const p4Custom3 = getBunkerRoundPlan(4, 3);
+    expect(p4Custom3).toMatchObject({ slotsTotal: 3, kicksNeeded: 1, noVoteRounds: 3, plannedRounds: 4 });
+    expect(isBunkerVotingRound(3, 4, 3)).toBe(false);
+    expect(isBunkerVotingRound(4, 4, 3)).toBe(true);
+
+    const p5 = getBunkerRoundPlan(5, null);
+    expect(p5).toMatchObject({ slotsTotal: 2, kicksNeeded: 3, noVoteRounds: 1, plannedRounds: 4 });
+    expect(isBunkerVotingRound(1, 5, 2)).toBe(false);
+    expect(isBunkerVotingRound(2, 5, 2)).toBe(true);
+
+    const p8 = getBunkerRoundPlan(8, null);
+    expect(p8).toMatchObject({ slotsTotal: 4, kicksNeeded: 4, noVoteRounds: 1, plannedRounds: 5 });
+
+    const p12 = getBunkerRoundPlan(12, null);
+    expect(p12).toMatchObject({ slotsTotal: 6, kicksNeeded: 6, noVoteRounds: 1, plannedRounds: 7 });
+
+    const p14 = getBunkerRoundPlan(14, null);
+    expect(p14).toMatchObject({ slotsTotal: 7, kicksNeeded: 7, noVoteRounds: 0, plannedRounds: 7 });
+    expect(isBunkerVotingRound(1, 14, 7)).toBe(true);
   });
 });
 
@@ -94,9 +138,73 @@ describe("Mafia Engine", () => {
     ).toContain("Маньяка");
   });
 
-  it("provides balanced default role configs", () => {
-    const cfg = getDefaultMafiaConfig(8);
-    expect(cfg.MAFIA + cfg.DON).toBe(3);
+  it("provides balanced default role configs for 5..16 players that never end on Night 1", () => {
+    expect(getDefaultMafiaConfig(5)).toMatchObject({ MAFIA: 1, DON: 0, COMMISSIONER: 1, DOCTOR: 0, MANIAC: 0 });
+    expect(getDefaultMafiaConfig(6)).toMatchObject({ MAFIA: 1, DON: 0, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 0 });
+    expect(getDefaultMafiaConfig(7)).toMatchObject({ MAFIA: 1, DON: 1, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 0 });
+    expect(getDefaultMafiaConfig(8)).toMatchObject({ MAFIA: 1, DON: 1, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 0 });
+    expect(getDefaultMafiaConfig(10)).toMatchObject({ MAFIA: 2, DON: 1, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 0 });
+    expect(getDefaultMafiaConfig(12)).toMatchObject({ MAFIA: 2, DON: 1, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 1 });
+    expect(getDefaultMafiaConfig(14)).toMatchObject({ MAFIA: 3, DON: 1, COMMISSIONER: 1, DOCTOR: 1, MANIAC: 1 });
+
+    for (let n = 5; n <= 16; n++) {
+      const cfg = getDefaultMafiaConfig(n);
+      const mafiaCount = cfg.MAFIA + cfg.DON + cfg.LAWYER;
+      const townCount = n - mafiaCount - cfg.MANIAC;
+      expect(mafiaCount).toBeGreaterThanOrEqual(1);
+      expect(townCount).toBeGreaterThan(mafiaCount);
+      // Even after 1 wrong day lynch + 1 night kill (2 town lost), Mafia must not win on Night 1
+      expect(townCount - 2).toBeGreaterThan(mafiaCount);
+    }
+  });
+
+  it("handles Mafia night tiebreak in favor of Don and Doctor saving Werewolf", () => {
+    const tieRes = resolveMafiaNightActions(
+      [
+        { actorPlayerId: "maf1", targetPlayerId: "civ1", roleCode: "MAFIA" },
+        { actorPlayerId: "don1", targetPlayerId: "civ2", roleCode: "DON" },
+      ],
+      { maf1: "MAFIA", don1: "DON", civ1: "CIVILIAN", civ2: "CIVILIAN" },
+      { maf1: "Борис", don1: "Виктор", civ1: "Олег", civ2: "Пётр" },
+      () => 0
+    );
+    expect(tieRes.killedPlayerIds).toEqual(["civ2"]);
+
+    const saveWolfRes = resolveMafiaNightActions(
+      [
+        { actorPlayerId: "maf1", targetPlayerId: "wolf1", roleCode: "MAFIA" },
+        { actorPlayerId: "doc1", targetPlayerId: "wolf1", roleCode: "DOCTOR" },
+      ],
+      { maf1: "MAFIA", doc1: "DOCTOR", wolf1: "WEREWOLF" },
+      { maf1: "Борис", doc1: "Анна", wolf1: "Дима" }
+    );
+    expect(saveWolfRes.killedPlayerIds).toEqual([]);
+    expect(saveWolfRes.transformedPlayerIds).toEqual([]);
+    expect(saveWolfRes.savedPlayerIds).toEqual(["wolf1"]);
+  });
+
+  it("handles simultaneous Mafia and Maniac attacks and 3-way win conditions", () => {
+    const bothKillSame = resolveMafiaNightActions(
+      [
+        { actorPlayerId: "maf1", targetPlayerId: "civ1", roleCode: "MAFIA" },
+        { actorPlayerId: "man1", targetPlayerId: "civ1", roleCode: "MANIAC" },
+      ],
+      { maf1: "MAFIA", man1: "MANIAC", civ1: "CIVILIAN" },
+      { maf1: "Борис", man1: "Сергей", civ1: "Олег" }
+    );
+    expect(bothKillSame.killedPlayerIds).toEqual(["civ1"]);
+
+    expect(checkMafiaWinCondition([]).finished).toBe(true);
+    expect(checkMafiaWinCondition([]).winnerSummary).toContain("Ничья");
+
+    expect(
+      checkMafiaWinCondition([
+        { id: "1", roleCode: "MAFIA" },
+        { id: "2", roleCode: "DON" },
+        { id: "3", roleCode: "MANIAC" },
+        { id: "4", roleCode: "CIVILIAN" },
+      ]).finished
+    ).toBe(false);
   });
 
   it("handles 18+ roles: Courtesan block, Lawyer alibi, and Werewolf conversion", () => {
@@ -195,6 +303,52 @@ describe("Empire Engine", () => {
     expect(getEmpireWordsPerPlayer("EMPIRE_FLASH")).toBe(1);
     expect(getEmpireWordsPerPlayer("EMPIRE_INTERACTIVE")).toBe(1);
     expect(getEmpireWordsPerPlayer(null)).toBe(1);
+  });
+
+  it("selects unique bot words strictly from the given pool and clamps safely", () => {
+    const pool = [
+      { wordDisplay: "Япония", wordNormalized: "япония" },
+      { wordDisplay: "Перу", wordNormalized: "перу" },
+      { wordDisplay: "Перу ", wordNormalized: "перу" },
+      { wordDisplay: "Исландия", wordNormalized: "исландия" },
+    ];
+    const existing = new Set(["япония"]);
+    const picked = selectEmpireBotWords(pool, existing, 5);
+    expect(picked).toHaveLength(2);
+    expect(picked.map((p) => p.wordNormalized).sort()).toEqual(["исландия", "перу"]);
+    expect(selectEmpireBotWords(pool, existing, 0)).toEqual([]);
+  });
+
+  it("ships 55+ unique on-theme bot words for every Empire theme with no orphans or mismatches", () => {
+    const themeMap = new Map(EMPIRE_THEMES_SEED.map((t) => [t.title, t]));
+    const counts = new Map<string, number>();
+    const seen = new Set<string>();
+    for (const t of EMPIRE_THEMES_SEED) counts.set(t.title, 0);
+
+    for (const bw of EMPIRE_BOT_WORDS_SEED) {
+      const normalized = normalizeWord(bw.wordDisplay);
+      expect(bw.wordDisplay.trim().length).toBeGreaterThanOrEqual(2);
+      expect(bw.wordDisplay.trim().length).toBeLessThanOrEqual(80);
+
+      const bucket = bw.themeTitle ?? (bw.isAdult ? "<NULL_ADULT>" : "<NULL_NORMAL>");
+      const key = `${bucket}::${normalized}`;
+      expect(seen.has(key)).toBe(false);
+      seen.add(key);
+
+      if (bw.themeTitle !== null) {
+        const theme = themeMap.get(bw.themeTitle);
+        expect(theme).toBeDefined();
+        expect(bw.isAdult).toBe(theme!.isAdult);
+        counts.set(bw.themeTitle, (counts.get(bw.themeTitle) ?? 0) + 1);
+        if (bw.themeTitle === "Слова на букву «К»") {
+          expect(normalized.startsWith("к")).toBe(true);
+        }
+      }
+    }
+
+    for (const [title, count] of counts.entries()) {
+      expect(count, `Theme "${title}" has only ${count} words`).toBeGreaterThanOrEqual(55);
+    }
   });
 });
 

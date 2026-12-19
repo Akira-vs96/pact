@@ -105,6 +105,9 @@ export interface BunkerPublicState {
     problemDescription: string;
   } | null;
   slotsTotal: number;
+  isVotingRound: boolean;
+  noVoteRounds: number;
+  kicksRemaining: number;
   categories: BunkerCategoryView[];
   events: BunkerEventView[];
   revealedCardsByPlayer: Record<string, BunkerCardView[]>;
