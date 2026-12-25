@@ -1,6 +1,6 @@
 "use client";
 
-export type AudioCueType = "night" | "morning" | "gong" | "flash" | "heartbeat";
+export type AudioCueType = "night" | "morning" | "gong" | "flash" | "heartbeat" | "ping" | "vote";
 export type NarrationPlaybackState = "idle" | "playing" | "paused";
 
 export type MafiaTrackKey =
@@ -177,6 +177,40 @@ export function playCue(type: AudioCueType) {
       gain.gain.exponentialRampToValueAtTime(0.001, now + 1.45);
       osc.start(now);
       osc.stop(now + 1.5);
+    } else if (type === "ping") {
+      // Soft two-note turn ping
+      [659.25, 880].forEach((freq, idx) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = "sine";
+        o.frequency.setValueAtTime(freq, now + idx * 0.09);
+        g.gain.setValueAtTime(0.001, now + idx * 0.09);
+        g.gain.linearRampToValueAtTime(0.065, now + idx * 0.09 + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.22);
+        o.connect(g);
+        g.connect(dest);
+        o.start(now + idx * 0.09);
+        o.stop(now + idx * 0.09 + 0.24);
+      });
+      osc.disconnect();
+      gain.disconnect();
+    } else if (type === "vote") {
+      // Gentle rising accent chime for voting start
+      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = "triangle";
+        o.frequency.setValueAtTime(freq, now + idx * 0.08);
+        g.gain.setValueAtTime(0.001, now + idx * 0.08);
+        g.gain.linearRampToValueAtTime(0.065, now + idx * 0.08 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.28);
+        o.connect(g);
+        g.connect(dest);
+        o.start(now + idx * 0.08);
+        o.stop(now + idx * 0.08 + 0.3);
+      });
+      osc.disconnect();
+      gain.disconnect();
     } else {
       osc.type = "sine";
       osc.frequency.setValueAtTime(587.33, now);

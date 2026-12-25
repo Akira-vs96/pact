@@ -546,7 +546,7 @@ export async function guessEmpireWord(
     const nextPlayer = await prisma.sessionPlayer.findUnique({
       where: { id: nextTurnPlayerId },
     });
-    const note = `${guesserPlayer.nickname} ошибся(лась), пытаясь угадать ${targetPlayer.nickname}. Ход переходит к ${nextPlayer?.nickname ?? "сопернику"}.`;
+    const note = `Промах! ${guesserPlayer.nickname} не угадал(а) слово ${targetPlayer.nickname}. Ход переходит к ${nextPlayer?.nickname ?? "сопернику"}.`;
 
     await prisma.gameState.update({
       where: { roomId },
@@ -608,7 +608,7 @@ export async function guessEmpireWord(
         where: { roomId },
         data: {
           activePlayerId: myEmperor,
-          winnerSummary: `${guesserPlayer.nickname} угадал(а) «${matchedSub.wordDisplay}» и присоединил(а) ${targetPlayer.nickname} к своей Империи!`,
+          winnerSummary: `${guesserPlayer.nickname} угадал(а) слово ${targetPlayer.nickname} («${matchedSub.wordDisplay}») и присоединил(а) его Империю!`,
         },
       });
     }

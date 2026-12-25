@@ -193,6 +193,9 @@ export function RoomClient() {
     }
 
     const isPublicScreen =
+      phase === "BUNKER_SPEECH" ||
+      phase === "BUNKER_DISCUSS" ||
+      phase === "MAFIA_LAST_WORD" ||
       phase === "EMPIRE_COUNTDOWN" ||
       phase === "EMPIRE_MEMORIZE" ||
       phase === "EMPIRE_RESULT" ||
@@ -298,7 +301,7 @@ export function RoomClient() {
 
       {!isConnected && state && (
         <div className="max-w-5xl w-full mx-auto px-4 mt-1">
-          <div className="rounded-xl px-4 py-2 text-xs font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-300 flex items-center gap-2">
+          <div className="pact-tone-warning rounded-xl px-4 py-2 text-xs font-semibold border flex items-center gap-2">
             <WifiOff className="w-4 h-4" />
             <span>Соединение прервано — переподключаемся автоматически...</span>
           </div>
@@ -306,7 +309,7 @@ export function RoomClient() {
       )}
 
       {toast && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 pact-surface px-5 py-3 rounded-2xl text-sm font-bold border border-amber-500/40 shadow-xl">
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[35] max-w-[calc(100vw-2rem)] text-center pointer-events-none pact-surface px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold border border-amber-500/40 shadow-xl">
           {toast}
         </div>
       )}
@@ -314,7 +317,7 @@ export function RoomClient() {
       {/* Privacy Curtain for IN_PERSON */}
       {privacyHidden && state && (
         <div
-          className="fixed inset-0 z-40 bg-black/95 backdrop-blur-md flex items-center justify-center p-6"
+          className="fixed inset-0 z-[60] bg-black/95 backdrop-blur-md flex items-center justify-center p-6"
           onClick={() => setPrivacyHidden(false)}
         >
           <div className="pact-surface rounded-3xl p-8 max-w-sm w-full text-center space-y-4">
@@ -337,7 +340,7 @@ export function RoomClient() {
 
       {/* Pass & Play Handoff Shield */}
       {passShieldOpen && state && (
-        <div className="fixed inset-0 z-40 bg-black/95 backdrop-blur-md flex items-center justify-center p-6">
+        <div className="fixed inset-0 z-[60] bg-black/95 backdrop-blur-md flex items-center justify-center p-6">
           <div className="pact-surface rounded-3xl p-8 max-w-sm w-full text-center space-y-5">
             <Smartphone className="w-10 h-10 mx-auto" style={{ color: "var(--accent)" }} />
             <div>
@@ -366,7 +369,7 @@ export function RoomClient() {
       )}
 
       <div
-        className={`flex-1 w-full mx-auto px-4 py-5 flex gap-5 ${
+        className={`flex-1 w-full mx-auto px-3 sm:px-4 py-3 sm:py-5 flex gap-5 ${
           tvMode
             ? "max-w-6xl"
             : state?.room.playModeCode === "ONLINE" && state.chat
@@ -374,7 +377,13 @@ export function RoomClient() {
               : "max-w-5xl"
         }`}
       >
-        <main className="flex-1 min-w-0">
+        <main
+          className={`flex-1 min-w-0 ${
+            !needsJoin && !closedMessage && state?.room.playModeCode === "ONLINE" && state.chat
+              ? "pb-24 lg:pb-0"
+              : ""
+          }`}
+        >
         {/* Host In-Game Player / Kick Panel (Online / In-Person) */}
         {state &&
           state.me.isHost &&
@@ -390,7 +399,7 @@ export function RoomClient() {
                   <Users className="w-4 h-4" style={{ color: "var(--accent)" }} />
                   <span>Управление участниками ({state.players.length})</span>
                   {offlineOrReconnectingCount > 0 && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-500/20 text-rose-300">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold pact-tone-badge-rose">
                       {offlineOrReconnectingCount} не в сети
                     </span>
                   )}
@@ -444,7 +453,7 @@ export function RoomClient() {
                           <button
                             type="button"
                             onClick={() => setKickConfirmTargetId(p.id)}
-                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                            className="pact-tone-danger px-2.5 py-1.5 rounded-lg text-[11px] font-bold border hover:opacity-85 inline-flex items-center gap-1 cursor-pointer shrink-0"
                           >
                             <UserX className="w-3.5 h-3.5" />
                             <span>Кикнуть</span>
@@ -460,13 +469,30 @@ export function RoomClient() {
 
         {/* Pass & Play Player Switcher Bar */}
         {isPassAndPlayGame && state && (
-          <div className="pact-surface rounded-2xl p-3 mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-bold">
-              <Smartphone className="w-4 h-4" style={{ color: "var(--accent)" }} />
-              <span>Сейчас за телефоном:</span>
-              <span style={{ color: "var(--accent)" }}>{state.actingPlayer.nickname}</span>
+          <div className="pact-surface rounded-2xl p-2.5 sm:p-3 mb-3 sm:mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 overflow-hidden">
+            <div className="flex items-center justify-between gap-2 text-xs font-bold">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Smartphone className="w-4 h-4 shrink-0" style={{ color: "var(--accent)" }} />
+                <span className="truncate">За телефоном:</span>
+                <span className="truncate" style={{ color: "var(--accent)" }}>
+                  {state.actingPlayer.nickname}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const pool = state.players.filter((p) => p.isAlive);
+                  const list = pool.length > 0 ? pool : state.players;
+                  const idx = list.findIndex((p) => p.id === state.actingPlayer.id);
+                  const next = list[(idx + 1) % list.length];
+                  if (next) void handleSwitchPassPlayer(next.id);
+                }}
+                className="sm:hidden pact-btn-primary px-2.5 py-1 rounded-xl text-[11px] font-bold cursor-pointer shrink-0"
+              >
+                Дальше →
+              </button>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 sm:flex-wrap">
               {state.players.map((p) => {
                 const active = p.id === state.actingPlayer.id;
                 return (
@@ -474,7 +500,7 @@ export function RoomClient() {
                     key={p.id}
                     type="button"
                     onClick={() => handleSwitchPassPlayer(p.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-xl text-xs font-bold cursor-pointer shrink-0 ${
                       active ? "pact-btn-primary" : "pact-well"
                     }`}
                   >
@@ -491,7 +517,7 @@ export function RoomClient() {
                   const next = list[(idx + 1) % list.length];
                   if (next) void handleSwitchPassPlayer(next.id);
                 }}
-                className="pact-btn-primary px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
+                className="hidden sm:inline-flex pact-btn-primary px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer shrink-0"
               >
                 Передать следующему →
               </button>
@@ -561,6 +587,7 @@ export function RoomClient() {
           <BunkerGame
             state={state}
             tvMode={tvMode}
+            overlaySuppressed={privacyHidden || passShieldOpen}
             onAction={handleGameAction}
             onPlayAgain={handlePlayAgain}
             onCloseRoom={handleCloseRoom}
@@ -569,6 +596,7 @@ export function RoomClient() {
           <MafiaGame
             state={state}
             tvMode={tvMode}
+            overlaySuppressed={privacyHidden || passShieldOpen}
             onAction={handleGameAction}
             onSwitchPassPlayer={handleSwitchPassPlayerSilent}
             onPlayAgain={handlePlayAgain}
@@ -578,6 +606,7 @@ export function RoomClient() {
           <EmpireGame
             state={state}
             tvMode={tvMode}
+            overlaySuppressed={privacyHidden || passShieldOpen}
             onAction={handleGameAction}
             onPlayAgain={handlePlayAgain}
             onCloseRoom={handleCloseRoom}
@@ -604,7 +633,7 @@ export function RoomClient() {
             <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
               Игрок будет удалён из матча, его ходы и голоса будут пересчитаны автоматически.
               {kickConfirmTarget.connectionStatus === "reconnecting" && (
-                <span className="block mt-2 text-amber-300 font-semibold">
+                <span className="block mt-2 pact-tone-warning px-2.5 py-1.5 rounded-lg border font-semibold">
                   Внимание: игрок сейчас переподключается — возможно, он вернётся через несколько секунд.
                 </span>
               )}

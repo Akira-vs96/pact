@@ -223,6 +223,20 @@ export function projectRoomStateForPlayer(
     const roundPlan = getBunkerRoundPlan(room.players.length, bunkerSlotsTotal);
     const aliveCount = room.players.filter((p) => p.isAlive).length;
 
+    const currentRevealCard =
+      gs.phaseCode === "BUNKER_SPEECH" && gs.activePlayerId
+        ? allPlayerCards.find(
+            (c) =>
+              c.playerId === gs.activePlayerId &&
+              c.isRevealed &&
+              c.revealedInRound === gs.roundNumber &&
+              c.card.categoryCode !== "SPECIAL_ACTION"
+          ) ?? null
+        : null;
+    const currentRevealPlayer = currentRevealCard
+      ? room.players.find((p) => p.id === currentRevealCard.playerId) ?? null
+      : null;
+
     bunker = {
       catastrophe: gs.bunkerCatastrophe
         ? {
@@ -262,6 +276,14 @@ export function projectRoomStateForPlayer(
       })),
       revealedCardsByPlayer,
       myCards,
+      currentReveal:
+        currentRevealCard && currentRevealPlayer
+          ? {
+              playerId: currentRevealPlayer.id,
+              playerNickname: currentRevealPlayer.nickname,
+              card: mapCard(currentRevealCard),
+            }
+          : null,
       votedPlayerIds: currentVotes.map((v) => v.voterPlayerId),
       myVoteTargetId: myVote?.targetPlayerId ?? null,
       tieCandidates,
@@ -338,6 +360,11 @@ export function projectRoomStateForPlayer(
             }))
         : [];
 
+    const lastWordRow =
+      (gs.phaseCode === "MAFIA_LAST_WORD" || gs.phaseCode === "MAFIA_MORNING") && gs.activePlayerId
+        ? room.players.find((p) => p.id === gs.activePlayerId) ?? null
+        : null;
+
     mafia = {
       myRole: myRoleRow
         ? {
@@ -363,6 +390,7 @@ export function projectRoomStateForPlayer(
       nightDoneCount,
       nightTotalActors,
       morningReport: gs.phaseCode !== "MAFIA_RESULT" ? gs.winnerSummary : null,
+      lastWordPlayer: lastWordRow ? { id: lastWordRow.id, nickname: lastWordRow.nickname } : null,
     };
   }
 
@@ -478,6 +506,9 @@ export function projectRoomStateForPlayer(
     phaseCode: gs?.phaseCode ?? null,
     isAlive: effectivePlayer.isAlive,
     mafiaRoleCode: mafia?.myRole?.code ?? null,
+    isLastWordSpeaker:
+      (gs?.phaseCode === "MAFIA_LAST_WORD" || gs?.phaseCode === "MAFIA_MORNING") &&
+      gs?.activePlayerId === effectivePlayer.id,
   });
 
   return {
@@ -494,6 +525,7 @@ export function projectRoomStateForPlayer(
       bunkerSlots: room.bunkerSlots,
       hostPlayerId: room.hostPlayerId,
       roundTimerSec: room.roundTimerSec,
+      voteTimerSec: room.voteTimerSec,
     },
     me: mapPlayer(me),
     actingPlayer: mapPlayer(effectivePlayer),

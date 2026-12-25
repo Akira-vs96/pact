@@ -126,3 +126,78 @@ body {
 .animate-pact-pulse {
   animation: pact-pulse-soft 2.2s ease-in-out infinite;
 }
+
+.pact-callout-icon {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Theme-safe semantic status banners (strong contrast in both dark & light) */
+.pact-tone-warning {
+  background-color: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: #fbbf24;
+}
+[data-theme="light"] .pact-tone-warning {
+  background-color: rgba(245, 158, 11, 0.14);
+  border-color: rgba(217, 119, 6, 0.45);
+  color: #92400e;
+}
+
+.pact-tone-success {
+  background-color: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.42);
+  color: #6ee7b7;
+}
+[data-theme="light"] .pact-tone-success {
+  background-color: rgba(16, 185, 129, 0.12);
+  border-color: rgba(5, 150, 105, 0.42);
+  color: #065f46;
+}
+
+.pact-tone-danger {
+  background-color: rgba(244, 63, 94, 0.14);
+  border-color: rgba(244, 63, 94, 0.42);
+  color: #fda4af;
+}
+[data-theme="light"] .pact-tone-danger {
+  background-color: rgba(244, 63, 94, 0.11);
+  border-color: rgba(225, 29, 72, 0.42);
+  color: #9f1239;
+}
+
+.pact-tone-badge-amber {
+  background-color: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+[data-theme="light"] .pact-tone-badge-amber {
+  background-color: rgba(217, 119, 6, 0.14);
+  color: #92400e;
+}
+
+.pact-tone-badge-rose {
+  background-color: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+}
+[data-theme="light"] .pact-tone-badge-rose {
+  background-color: rgba(225, 29, 72, 0.12);
+  color: #9f1239;
+}
+
+.pact-tone-badge-emerald {
+  background-color: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+[data-theme="light"] .pact-tone-badge-emerald {
+  background-color: rgba(5, 150, 105, 0.14);
+  color: #065f46;
+}
+
+.pact-mafia-night {
+  background-color: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+[data-theme="light"] .pact-mafia-night {
+  background-color: rgba(26, 29, 36, 0.06);
+  border: 1px solid rgba(26, 29, 36, 0.14);
+}

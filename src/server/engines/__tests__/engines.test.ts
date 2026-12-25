@@ -1,17 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  BUNKER_DISCUSS_DURATION_SEC,
   BUNKER_VOTE_DURATION_SEC,
+  computeBunkerTimerEnd,
   evaluateBunkerSurvival,
   getBunkerRoundPlan,
   isBunkerVotingRound,
   recalculateBunkerSlotsOnKick,
   resolveBunkerSlots,
+  resolveBunkerVoteDurationSec,
   tallyBunkerVotes,
 } from "../bunkerEngine";
 import {
   checkMafiaWinCondition,
   getDefaultMafiaConfig,
   getRequiredMafiaNightSteps,
+  MAFIA_LAST_WORD_DURATION_SEC,
   MAFIA_VOTE_DURATION_SEC,
   resolveMafiaNightActions,
   resolveMafiaNightNextPassViewerId,
@@ -107,6 +111,16 @@ describe("Bunker Engine", () => {
     const p14 = getBunkerRoundPlan(14, null);
     expect(p14).toMatchObject({ slotsTotal: 7, kicksNeeded: 7, noVoteRounds: 0, plannedRounds: 7 });
     expect(isBunkerVotingRound(1, 14, 7)).toBe(true);
+  });
+
+  it("supports 'no timer' mode and vote/discuss/last-word durations", () => {
+    expect(computeBunkerTimerEnd(0, "IN_PERSON")).toBeNull();
+    expect(computeBunkerTimerEnd(60, "PASS_AND_PLAY")).toBeNull();
+    expect(computeBunkerTimerEnd(45, "ONLINE")).toBeInstanceOf(Date);
+    expect(resolveBunkerVoteDurationSec(90)).toBe(90);
+    expect(resolveBunkerVoteDurationSec(0)).toBe(BUNKER_VOTE_DURATION_SEC);
+    expect(BUNKER_DISCUSS_DURATION_SEC).toBe(45);
+    expect(MAFIA_LAST_WORD_DURATION_SEC).toBe(25);
   });
 });
 

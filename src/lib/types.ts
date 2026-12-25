@@ -115,6 +115,11 @@ export interface BunkerPublicState {
   events: BunkerEventView[];
   revealedCardsByPlayer: Record<string, BunkerCardView[]>;
   myCards: BunkerCardView[];
+  currentReveal: {
+    playerId: string;
+    playerNickname: string;
+    card: BunkerCardView;
+  } | null;
   votedPlayerIds: string[];
   myVoteTargetId: string | null;
   tieCandidates: string[];
@@ -147,6 +152,7 @@ export interface MafiaPublicState {
   nightDoneCount: number;
   nightTotalActors: number;
   morningReport: string | null;
+  lastWordPlayer: { id: string; nickname: string } | null;
 }
 
 export interface EmpireSubmissionItem {
@@ -198,6 +204,7 @@ export interface RoomStatePayload {
     bunkerSlots: number | null;
     hostPlayerId: string | null;
     roundTimerSec: number;
+    voteTimerSec: number;
   };
   me: PlayerView;
   actingPlayer: PlayerView;

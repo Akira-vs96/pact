@@ -2,6 +2,28 @@ import { prisma } from "@/lib/prisma";
 import { shuffleArray } from "./helpers";
 
 export const BUNKER_VOTE_DURATION_SEC = 60;
+export const BUNKER_DISCUSS_DURATION_SEC = 45;
+
+/**
+ * Resolves vote duration in seconds, falling back to default 60s if unset/invalid.
+ */
+export function resolveBunkerVoteDurationSec(voteTimerSec?: number | null): number {
+  return voteTimerSec && voteTimerSec > 0 ? voteTimerSec : BUNKER_VOTE_DURATION_SEC;
+}
+
+/**
+ * Computes phaseEndsAt for Bunker timers.
+ * Returns null in PASS_AND_PLAY or when durationSec <= 0 ("Без таймера").
+ */
+export function computeBunkerTimerEnd(
+  durationSec: number,
+  playModeCode?: string | null
+): Date | null {
+  if (playModeCode === "PASS_AND_PLAY" || durationSec <= 0) {
+    return null;
+  }
+  return new Date(Date.now() + durationSec * 1000);
+}
 
 export interface BunkerTallyResult {
   eliminatedPlayerId: string | null;
@@ -178,7 +200,10 @@ export async function startBunkerGame(roomId: string, roundTimerSec: number) {
         phaseCode: "BUNKER_CATASTROPHE",
         roundNumber: 1,
         activePlayerId: players[0].id,
-        phaseEndsAt: new Date(Date.now() + Math.min(roundTimerSec, 45) * 1000),
+        phaseEndsAt: computeBunkerTimerEnd(
+          roundTimerSec > 0 ? Math.min(roundTimerSec, 45) : 0,
+          room.playModeCode
+        ),
         bunkerCatastropheId: catastrophe.id,
         bunkerFacilityId: facility.id,
         bunkerSlotsTotal: slotsTotal,
@@ -189,7 +214,10 @@ export async function startBunkerGame(roomId: string, roundTimerSec: number) {
         phaseCode: "BUNKER_CATASTROPHE",
         roundNumber: 1,
         activePlayerId: players[0].id,
-        phaseEndsAt: new Date(Date.now() + Math.min(roundTimerSec, 45) * 1000),
+        phaseEndsAt: computeBunkerTimerEnd(
+          roundTimerSec > 0 ? Math.min(roundTimerSec, 45) : 0,
+          room.playModeCode
+        ),
         bunkerCatastropheId: catastrophe.id,
         bunkerFacilityId: facility.id,
         bunkerSlotsTotal: slotsTotal,
@@ -307,8 +335,13 @@ async function hasAnyAliveHiddenCard(roomId: string, aliveIds: string[]): Promis
   return count > 0;
 }
 
-export async function beginBunkerRevealPhase(roomId: string, roundTimerSec: number) {
-  const [gs, alivePlayers] = await Promise.all([
+export async function beginBunkerRevealPhase(
+  roomId: string,
+  roundTimerSec: number,
+  voteTimerSec?: number | null
+) {
+  const [room, gs, alivePlayers] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
     prisma.gameState.findUnique({ where: { roomId } }),
     prisma.sessionPlayer.findMany({
       where: { roomId, isAlive: true },
@@ -324,7 +357,10 @@ export async function beginBunkerRevealPhase(roomId: string, roundTimerSec: numb
       data: {
         phaseCode: "BUNKER_VOTE",
         activePlayerId: null,
-        phaseEndsAt: new Date(Date.now() + BUNKER_VOTE_DURATION_SEC * 1000),
+        phaseEndsAt: computeBunkerTimerEnd(
+          resolveBunkerVoteDurationSec(voteTimerSec),
+          room?.playModeCode
+        ),
       },
     });
     return;
@@ -335,7 +371,7 @@ export async function beginBunkerRevealPhase(roomId: string, roundTimerSec: numb
     data: {
       phaseCode: "BUNKER_REVEAL",
       activePlayerId: firstPlayerId,
-      phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
+      phaseEndsAt: computeBunkerTimerEnd(roundTimerSec, room?.playModeCode),
     },
   });
 }
@@ -346,7 +382,10 @@ export async function revealBunkerCard(
   playerCardId: string,
   roundTimerSec: number
 ) {
-  const gs = await prisma.gameState.findUnique({ where: { roomId } });
+  const [room, gs] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+    prisma.gameState.findUnique({ where: { roomId } }),
+  ]);
   if (!gs || gs.phaseCode !== "BUNKER_REVEAL") {
     throw new Error("Сейчас не фаза вскрытия карт.");
   }
@@ -387,23 +426,41 @@ export async function revealBunkerCard(
     data: { isRevealed: true, revealedInRound: gs.roundNumber },
   });
 
-  // Advance to next alive player who hasn't revealed a card this round and still has hidden cards
-  const alivePlayers = await prisma.sessionPlayer.findMany({
-    where: { roomId, isAlive: true },
-    orderBy: { seatOrder: "asc" },
+  // Two-step turn: stay on the active player for BUNKER_SPEECH so they can defend the card
+  await prisma.gameState.update({
+    where: { roomId },
+    data: {
+      phaseCode: "BUNKER_SPEECH",
+      activePlayerId: playerId,
+      phaseEndsAt: computeBunkerTimerEnd(roundTimerSec, room?.playModeCode),
+    },
   });
+}
 
-  const nextPlayerId = await findNextRevealPlayerId(roomId, alivePlayers, gs.roundNumber, playerId);
+async function advanceAfterBunkerSpeechOrKick(
+  roomId: string,
+  gs: { roundNumber: number; bunkerSlotsTotal: number | null },
+  alivePlayers: { id: string }[],
+  afterPlayerId: string | undefined,
+  roundTimerSec: number,
+  playModeCode: string | null | undefined,
+  subModeCode: string | null | undefined,
+  allowAdult: boolean,
+  winnerSummaryOverride?: string | null
+): Promise<string> {
+  const nextPlayerId = await findNextRevealPlayerId(roomId, alivePlayers, gs.roundNumber, afterPlayerId);
 
   if (nextPlayerId) {
     await prisma.gameState.update({
       where: { roomId },
       data: {
+        phaseCode: "BUNKER_REVEAL",
         activePlayerId: nextPlayerId,
-        phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
+        phaseEndsAt: computeBunkerTimerEnd(roundTimerSec, playModeCode),
+        ...(winnerSummaryOverride !== undefined ? { winnerSummary: winnerSummaryOverride } : {}),
       },
     });
-    return;
+    return "BUNKER_REVEAL";
   }
 
   // Everyone revealed a card this round -> check whether this round has a vote or is reveal-only
@@ -422,17 +479,81 @@ export async function revealBunkerCard(
           phaseCode: "BUNKER_REVEAL",
           roundNumber: nextRound,
           activePlayerId: nextRoundFirstPlayer,
-          phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
-          winnerSummary: `Раунд ${gs.roundNumber} завершён без голосования — обсудите вскрытые характеристики! Начинается раунд ${nextRound}.`,
+          phaseEndsAt: computeBunkerTimerEnd(roundTimerSec, playModeCode),
+          winnerSummary:
+            winnerSummaryOverride ??
+            `Раунд ${gs.roundNumber} завершён без голосования — обсудите вскрытые характеристики! Начинается раунд ${nextRound}.`,
         },
       });
 
-      const room = await prisma.room.findUnique({ where: { id: roomId } });
-      if (room && room.subModeCode === "BUNKER_HARDCORE") {
-        await triggerBunkerEvent(roomId, nextRound, room.allowAdult);
+      if (subModeCode === "BUNKER_HARDCORE") {
+        await triggerBunkerEvent(roomId, nextRound, allowAdult);
       }
-      return;
+      return "BUNKER_REVEAL";
     }
+  }
+
+  await prisma.gameState.update({
+    where: { roomId },
+    data: {
+      phaseCode: "BUNKER_DISCUSS",
+      activePlayerId: null,
+      phaseEndsAt: computeBunkerTimerEnd(
+        roundTimerSec > 0 ? BUNKER_DISCUSS_DURATION_SEC : 0,
+        playModeCode
+      ),
+      ...(winnerSummaryOverride !== undefined ? { winnerSummary: winnerSummaryOverride } : {}),
+    },
+  });
+  return "BUNKER_DISCUSS";
+}
+
+export async function finishBunkerSpeech(
+  roomId: string,
+  actorId: string,
+  roundTimerSec: number,
+  voteTimerSec?: number | null,
+  forceByHost = false
+) {
+  const [room, gs] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId } }),
+    prisma.gameState.findUnique({ where: { roomId } }),
+  ]);
+  if (!gs || gs.phaseCode !== "BUNKER_SPEECH") {
+    throw new Error("Сейчас не фаза выступления.");
+  }
+  if (!forceByHost && gs.activePlayerId !== actorId) {
+    throw new Error("Завершить выступление может только выступающий или хост.");
+  }
+
+  const alivePlayers = await prisma.sessionPlayer.findMany({
+    where: { roomId, isAlive: true },
+    orderBy: { seatOrder: "asc" },
+  });
+
+  void voteTimerSec;
+  await advanceAfterBunkerSpeechOrKick(
+    roomId,
+    gs,
+    alivePlayers,
+    gs.activePlayerId ?? undefined,
+    roundTimerSec,
+    room?.playModeCode,
+    room?.subModeCode,
+    room?.allowAdult ?? true
+  );
+}
+
+export async function beginBunkerVotePhase(
+  roomId: string,
+  voteTimerSec?: number | null
+) {
+  const [room, gs] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+    prisma.gameState.findUnique({ where: { roomId } }),
+  ]);
+  if (!gs || gs.phaseCode !== "BUNKER_DISCUSS") {
+    throw new Error("Сейчас не фаза обсуждения перед голосованием.");
   }
 
   await prisma.gameState.update({
@@ -440,7 +561,10 @@ export async function revealBunkerCard(
     data: {
       phaseCode: "BUNKER_VOTE",
       activePlayerId: null,
-      phaseEndsAt: new Date(Date.now() + BUNKER_VOTE_DURATION_SEC * 1000),
+      phaseEndsAt: computeBunkerTimerEnd(
+        resolveBunkerVoteDurationSec(voteTimerSec),
+        room?.playModeCode
+      ),
     },
   });
 }
@@ -623,17 +747,22 @@ export async function useBunkerSpecialCard(
 
 export async function resolveBunkerVote(
   roomId: string,
-  roundTimerSec: number
+  roundTimerSec: number,
+  voteTimerSec?: number | null
 ): Promise<{
   eliminatedNickname: string | null;
   phaseChanged: boolean;
   nextPhaseCode: string | null;
 }> {
-  const gs = await prisma.gameState.findUnique({ where: { roomId } });
+  const [room, gs] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId } }),
+    prisma.gameState.findUnique({ where: { roomId } }),
+  ]);
   if (!gs || (gs.phaseCode !== "BUNKER_VOTE" && gs.phaseCode !== "BUNKER_TIEBREAK")) {
     return { eliminatedNickname: null, phaseChanged: false, nextPhaseCode: null };
   }
 
+  const voteDurationSec = resolveBunkerVoteDurationSec(voteTimerSec ?? room?.voteTimerSec);
   const voteStage = gs.phaseCode === "BUNKER_TIEBREAK" ? 2 : 1;
   const alivePlayers = await prisma.sessionPlayer.findMany({
     where: { roomId, isAlive: true },
@@ -657,12 +786,11 @@ export async function resolveBunkerVote(
           phaseCode: "BUNKER_REVEAL",
           roundNumber: nextRound,
           activePlayerId: alivePlayers[0]?.id ?? null,
-          phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
+          phaseEndsAt: computeBunkerTimerEnd(roundTimerSec, room?.playModeCode),
           winnerSummary: "Время голосования вышло — никто не проголосовал, все остались за столом.",
         },
       });
 
-      const room = await prisma.room.findUnique({ where: { id: roomId } });
       if (room && room.subModeCode === "BUNKER_HARDCORE") {
         await triggerBunkerEvent(roomId, nextRound, room.allowAdult);
       }
@@ -676,7 +804,7 @@ export async function resolveBunkerVote(
         phaseCode: "BUNKER_VOTE",
         roundNumber: nextRound,
         activePlayerId: null,
-        phaseEndsAt: new Date(Date.now() + BUNKER_VOTE_DURATION_SEC * 1000),
+        phaseEndsAt: computeBunkerTimerEnd(voteDurationSec, room?.playModeCode),
         winnerSummary: "Время голосования вышло — никто не проголосовал. Повторное голосование!",
       },
     });
@@ -690,7 +818,7 @@ export async function resolveBunkerVote(
       where: { roomId },
       data: {
         phaseCode: "BUNKER_TIEBREAK",
-        phaseEndsAt: new Date(Date.now() + BUNKER_VOTE_DURATION_SEC * 1000),
+        phaseEndsAt: computeBunkerTimerEnd(voteDurationSec, room?.playModeCode),
       },
     });
     return { eliminatedNickname: null, phaseChanged: true, nextPhaseCode: "BUNKER_TIEBREAK" };
@@ -763,7 +891,7 @@ export async function resolveBunkerVote(
         phaseCode: "BUNKER_VOTE",
         roundNumber: nextRound,
         activePlayerId: null,
-        phaseEndsAt: new Date(Date.now() + BUNKER_VOTE_DURATION_SEC * 1000),
+        phaseEndsAt: computeBunkerTimerEnd(voteDurationSec, room?.playModeCode),
         winnerSummary: `${elimSummary}. Все характеристики вскрыты — переходим к голосованию.`,
       },
     });
@@ -780,12 +908,11 @@ export async function resolveBunkerVote(
       phaseCode: "BUNKER_REVEAL",
       roundNumber: nextRound,
       activePlayerId: nextFirstPlayerId,
-      phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
+      phaseEndsAt: computeBunkerTimerEnd(roundTimerSec, room?.playModeCode),
       winnerSummary: elimSummary,
     },
   });
 
-  const room = await prisma.room.findUnique({ where: { id: roomId } });
   if (room && room.subModeCode === "BUNKER_HARDCORE") {
     await triggerBunkerEvent(roomId, nextRound, room.allowAdult);
   }
@@ -801,11 +928,12 @@ export async function castBunkerVote(
   roomId: string,
   voterId: string,
   targetPlayerId: string,
-  roundTimerSec: number
+  roundTimerSec: number,
+  voteTimerSec?: number | null
 ): Promise<{ eliminatedNickname: string | null; phaseChanged: boolean; expired?: boolean }> {
   const [gs, room] = await Promise.all([
     prisma.gameState.findUnique({ where: { roomId } }),
-    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true, voteTimerSec: true } }),
   ]);
   if (!gs || (gs.phaseCode !== "BUNKER_VOTE" && gs.phaseCode !== "BUNKER_TIEBREAK")) {
     throw new Error("Сейчас не время голосования.");
@@ -816,7 +944,7 @@ export async function castBunkerVote(
     gs.phaseEndsAt &&
     Date.now() > gs.phaseEndsAt.getTime()
   ) {
-    const res = await resolveBunkerVote(roomId, roundTimerSec);
+    const res = await resolveBunkerVote(roomId, roundTimerSec, voteTimerSec ?? room?.voteTimerSec);
     return {
       eliminatedNickname: res.eliminatedNickname,
       phaseChanged: res.phaseChanged,
@@ -873,7 +1001,7 @@ export async function castBunkerVote(
     return { eliminatedNickname: null, phaseChanged: false, expired: false };
   }
 
-  const res = await resolveBunkerVote(roomId, roundTimerSec);
+  const res = await resolveBunkerVote(roomId, roundTimerSec, voteTimerSec ?? room?.voteTimerSec);
   return {
     eliminatedNickname: res.eliminatedNickname,
     phaseChanged: res.phaseChanged,
@@ -948,12 +1076,15 @@ export async function autoRevealBunkerCard(
 export async function handleBunkerPlayerKicked(
   roomId: string,
   targetPlayerId: string,
-  roundTimerSec: number
+  roundTimerSec: number,
+  voteTimerSec?: number | null
 ): Promise<{ phaseChanged: boolean; nextPhaseCode: string | null; note: string }> {
-  const [gs, target] = await Promise.all([
+  const [room, gs, target] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId } }),
     prisma.gameState.findUnique({ where: { roomId } }),
     prisma.sessionPlayer.findUnique({ where: { id: targetPlayerId } }),
   ]);
+  const resolvedVoteTimerSec = resolveBunkerVoteDurationSec(voteTimerSec ?? room?.voteTimerSec);
 
   if (!target) {
     return {
@@ -1036,64 +1167,25 @@ export async function handleBunkerPlayerKicked(
 
   const baseNote = `Игрок ${target.nickname} исключён хостом.`;
 
-  if (gs.phaseCode === "BUNKER_REVEAL" && wasActive) {
-    const nextPlayerId = await findNextRevealPlayerId(roomId, alivePlayers, gs.roundNumber);
-    if (nextPlayerId) {
-      await prisma.gameState.update({
-        where: { roomId },
-        data: {
-          activePlayerId: nextPlayerId,
-          phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
-          winnerSummary: `${baseNote} Ход перешёл к следующему игроку.`,
-        },
-      });
-      return {
-        phaseChanged: false,
-        nextPhaseCode: "BUNKER_REVEAL",
-        note: `${baseNote} Ход перешёл к следующему игроку.`,
-      };
-    }
-
-    const votingRound = isBunkerVotingRound(gs.roundNumber, allPlayers.length, slotsTotal);
-    if (!votingRound) {
-      const nextRound = gs.roundNumber + 1;
-      const nextRoundFirstPlayer = await findNextRevealPlayerId(roomId, alivePlayers, nextRound);
-      if (nextRoundFirstPlayer) {
-        await prisma.gameState.update({
-          where: { roomId },
-          data: {
-            phaseCode: "BUNKER_REVEAL",
-            roundNumber: nextRound,
-            activePlayerId: nextRoundFirstPlayer,
-            phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
-            winnerSummary: `${baseNote} Раунд ${gs.roundNumber} завершён без голосования — начинается раунд ${nextRound}.`,
-          },
-        });
-        const room = await prisma.room.findUnique({ where: { id: roomId } });
-        if (room && room.subModeCode === "BUNKER_HARDCORE") {
-          await triggerBunkerEvent(roomId, nextRound, room.allowAdult);
-        }
-        return {
-          phaseChanged: true,
-          nextPhaseCode: "BUNKER_REVEAL",
-          note: `${baseNote} Переход к раунду ${nextRound}.`,
-        };
-      }
-    }
-
-    await prisma.gameState.update({
-      where: { roomId },
-      data: {
-        phaseCode: "BUNKER_VOTE",
-        activePlayerId: null,
-        phaseEndsAt: new Date(Date.now() + BUNKER_VOTE_DURATION_SEC * 1000),
-        winnerSummary: `${baseNote} Переходим к голосованию.`,
-      },
-    });
+  if ((gs.phaseCode === "BUNKER_REVEAL" || gs.phaseCode === "BUNKER_SPEECH") && wasActive) {
+    const nextPhaseCode = await advanceAfterBunkerSpeechOrKick(
+      roomId,
+      { roundNumber: gs.roundNumber, bunkerSlotsTotal: slotsTotal },
+      alivePlayers,
+      undefined,
+      roundTimerSec,
+      room?.playModeCode,
+      room?.subModeCode,
+      room?.allowAdult ?? true,
+      `${baseNote} Ход перешёл к следующему игроку.`
+    );
     return {
-      phaseChanged: true,
-      nextPhaseCode: "BUNKER_VOTE",
-      note: `${baseNote} Переходим к голосованию.`,
+      phaseChanged: nextPhaseCode !== gs.phaseCode,
+      nextPhaseCode,
+      note:
+        nextPhaseCode === "BUNKER_DISCUSS"
+          ? `${baseNote} Переходим к обсуждению перед голосованием.`
+          : `${baseNote} Ход перешёл к следующему игроку.`,
     };
   }
 
@@ -1105,7 +1197,7 @@ export async function handleBunkerPlayerKicked(
       });
       const stage1Tally = tallyBunkerVotes(stage1Votes);
       if (stage1Tally.tiedCandidateIds.length <= 1) {
-        const res = await resolveBunkerVote(roomId, roundTimerSec);
+        const res = await resolveBunkerVote(roomId, roundTimerSec, resolvedVoteTimerSec);
         return {
           phaseChanged: res.phaseChanged,
           nextPhaseCode: res.nextPhaseCode,
@@ -1118,7 +1210,7 @@ export async function handleBunkerPlayerKicked(
       where: { roomId, roundNumber: gs.roundNumber, voteStage },
     });
     if (voteCount >= alivePlayers.length && alivePlayers.length > 0) {
-      const res = await resolveBunkerVote(roomId, roundTimerSec);
+      const res = await resolveBunkerVote(roomId, roundTimerSec, resolvedVoteTimerSec);
       return {
         phaseChanged: res.phaseChanged,
         nextPhaseCode: res.nextPhaseCode,

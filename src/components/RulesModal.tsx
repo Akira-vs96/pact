@@ -134,35 +134,35 @@ export function RulesModal({ open, onClose, initialGame = "BUNKER" }: RulesModal
         </div>
 
         {/* Game Tabs */}
-        <div className="grid grid-cols-3 gap-2 mb-5">
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2 mb-5">
           <button
             type="button"
             onClick={() => setTab("BUNKER")}
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-semibold transition cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 sm:py-2.5 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap ${
               tab === "BUNKER" ? "pact-btn-primary" : "pact-well"
             }`}
           >
-            <ShieldAlert className="w-4 h-4" />
+            <ShieldAlert className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span>Бункер</span>
           </button>
           <button
             type="button"
             onClick={() => setTab("MAFIA")}
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-semibold transition cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 sm:py-2.5 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap ${
               tab === "MAFIA" ? "pact-btn-primary" : "pact-well"
             }`}
           >
-            <Moon className="w-4 h-4" />
+            <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span>Мафия</span>
           </button>
           <button
             type="button"
             onClick={() => setTab("EMPIRE")}
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-semibold transition cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 sm:py-2.5 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap ${
               tab === "EMPIRE" ? "pact-btn-primary" : "pact-well"
             }`}
           >
-            <Crown className="w-4 h-4" />
+            <Crown className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span>Империя</span>
           </button>
         </div>

@@ -184,7 +184,7 @@ export default function HomePage() {
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 py-6 sm:py-10 flex flex-col gap-8">
         {kickedBanner && (
-          <div className="rounded-2xl px-4 py-3.5 text-sm font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/35 flex items-center justify-between gap-3">
+          <div className="pact-tone-danger rounded-2xl px-4 py-3.5 text-sm font-semibold border flex items-center justify-between gap-3">
             <span>{kickedBanner}</span>
             <button
               type="button"

@@ -318,7 +318,7 @@ export function LobbyView({
             })}
           </div>
           {offlineCount > 0 && (
-            <div className="rounded-xl px-3.5 py-2 text-xs font-medium bg-amber-500/10 border border-amber-500/25 text-amber-300">
+            <div className="pact-tone-warning rounded-xl px-3.5 py-2 text-xs font-medium border">
               Оффлайн-игроки ({offlineCount}) не попадут в матч и будут удалены при старте.
             </div>
           )}
@@ -383,9 +383,7 @@ export function LobbyView({
               </div>
               <span
                 className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
-                  canStart
-                    ? "bg-emerald-500/20 text-emerald-300"
-                    : "bg-amber-500/20 text-amber-300"
+                  canStart ? "pact-tone-badge-emerald" : "pact-tone-badge-amber"
                 }`}
               >
                 {canStart ? "Готово к старту" : `Нужно минимум ${minPlayers} чел.`}
@@ -434,7 +432,7 @@ export function LobbyView({
                   value={localName}
                   disabled={state.players.length >= 15}
                   onChange={(e) => setLocalName(e.target.value)}
-                  placeholder="Имя игрока (Enter для добавления)..."
+                  placeholder="Имя игрока..."
                   className="pact-surface flex-1 px-4 py-2.5 rounded-xl text-sm focus:outline-none focus:ring-2"
                 />
                 <button
@@ -534,7 +532,7 @@ export function LobbyView({
             <div className="flex items-center gap-2 text-sm font-bold">
               <Flame className="w-4 h-4 text-rose-400" />
               <span>Контент 18+</span>
-              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300">
+              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full pact-tone-badge-rose">
                 {state.room.allowAdult ? "ВКЛ" : "ВЫКЛ"}
               </span>
             </div>
@@ -596,7 +594,7 @@ export function LobbyView({
                     <Timer className="w-4 h-4" style={{ color: "var(--accent)" }} />
                     <span>Длительность вспышки списка</span>
                   </div>
-                  <span className="font-display text-sm font-extrabold" style={{ color: "var(--accent)" }}>
+                  <span className="font-display text-sm font-extrabold shrink-0 whitespace-nowrap" style={{ color: "var(--accent)" }}>
                     {state.room.revealDurationSec} сек
                   </span>
                 </div>
@@ -642,7 +640,7 @@ export function LobbyView({
                 </select>
                 <input
                   type="text"
-                  placeholder="Или введите свою тему (необязательно)"
+                  placeholder="Или своя тема (необязательно)"
                   value={state.empireCustomTheme ?? ""}
                   onChange={(e) =>
                     onUpdateSettings({
@@ -701,28 +699,62 @@ export function LobbyView({
 
         {/* Timer Config (for Bunker / Mafia) */}
         {state.room.gameTypeCode !== "EMPIRE" && (
-          <div className="flex flex-wrap items-center justify-between gap-3 pact-well rounded-2xl p-4">
-            <div>
-              <div className="text-sm font-bold">Таймер раунда / обсуждения</div>
-              <div className="text-xs" style={{ color: "var(--text-muted)" }}>
-                Время на выступление или дневное обсуждение
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 pact-well rounded-2xl p-4">
+              <div>
+                <div className="text-sm font-bold">
+                  {state.room.gameTypeCode === "BUNKER"
+                    ? "Время на выступление после вскрытия"
+                    : "Время на дневное обсуждение"}
+                </div>
+                <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                  {state.room.gameTypeCode === "BUNKER"
+                    ? "После вскрытия карты запускается речь игрока (для живой игры можно выбрать «Без таймера»)"
+                    : "Длительность дневного обсуждения до перехода к суду"}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[30, 45, 60, 90, 0].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => onUpdateSettings({ roundTimerSec: sec })}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                      state.room.roundTimerSec === sec ? "pact-btn-primary" : "pact-surface"
+                    } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                  >
+                    {sec === 0 ? "Без таймера" : `${sec}с`}
+                  </button>
+                ))}
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              {[30, 45, 60, 90].map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  disabled={!isHost}
-                  onClick={() => onUpdateSettings({ roundTimerSec: sec })}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                    state.room.roundTimerSec === sec ? "pact-btn-primary" : "pact-surface"
-                  } ${isHost ? "cursor-pointer" : "cursor-default"}`}
-                >
-                  {sec}с
-                </button>
-              ))}
-            </div>
+
+            {state.room.gameTypeCode === "BUNKER" && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pact-well rounded-2xl p-4">
+                <div>
+                  <div className="text-sm font-bold">Время на голосование</div>
+                  <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                    Сколько длится тайное голосование и переголосование
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {[45, 60, 90].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => onUpdateSettings({ voteTimerSec: sec })}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                        (state.room.voteTimerSec || 60) === sec ? "pact-btn-primary" : "pact-surface"
+                      } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                    >
+                      {sec}с
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -743,27 +775,22 @@ export function LobbyView({
                 return (
                   <div
                     key={role.code}
-                    className="pact-surface rounded-xl p-3 flex flex-col justify-between gap-2"
+                    className="pact-surface rounded-xl p-3 flex flex-col justify-start gap-2 h-full"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <img
                           src={getMafiaRoleImage(role.code)}
                           alt={role.title}
-                          className="w-12 h-16 rounded-lg object-cover border border-white/10 shrink-0"
+                          className="w-10 h-14 rounded-lg object-cover border border-white/10 shrink-0"
                         />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-xs font-bold flex-wrap">
-                            <span>{role.title}</span>
-                            {role.isAdult && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
-                                18+
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] mt-1 leading-snug" style={{ color: "var(--text-muted)" }}>
-                            {role.description}
-                          </p>
+                        <div className="flex items-center gap-1.5 text-xs font-bold flex-wrap min-w-0">
+                          <span>{role.title}</span>
+                          {role.isAdult && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded pact-tone-badge-rose shrink-0">
+                              18+
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -778,7 +805,7 @@ export function LobbyView({
                                 },
                               })
                             }
-                            className="pact-well w-6 h-6 rounded-lg text-xs font-bold cursor-pointer"
+                            className="pact-well w-7 h-7 rounded-lg text-xs font-bold cursor-pointer"
                           >
                             -
                           </button>
@@ -797,13 +824,16 @@ export function LobbyView({
                                 },
                               })
                             }
-                            className="pact-well w-6 h-6 rounded-lg text-xs font-bold cursor-pointer"
+                            className="pact-well w-7 h-7 rounded-lg text-xs font-bold cursor-pointer"
                           >
                             +
                           </button>
                         )}
                       </div>
                     </div>
+                    <p className="text-[11px] leading-snug w-full" style={{ color: "var(--text-muted)" }}>
+                      {role.description}
+                    </p>
                   </div>
                 );
               })}

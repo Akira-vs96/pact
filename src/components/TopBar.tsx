@@ -31,19 +31,19 @@ export function TopBar({
   const { theme, toggleTheme } = useTheme();
 
   return (
-    <header className="w-full max-w-5xl mx-auto px-4 pt-4 pb-2 flex flex-wrap items-center justify-between gap-2.5">
+    <header className="w-full max-w-5xl mx-auto px-3 sm:px-4 pt-3 sm:pt-4 pb-1.5 sm:pb-2 flex flex-wrap items-center justify-between gap-2">
       <PactLogo />
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         {roomCode && (
-          <div className="pact-well px-3 py-1.5 rounded-xl flex items-center gap-2">
+          <div className="pact-well px-2.5 sm:px-3 py-1.5 rounded-xl flex items-center gap-1.5 sm:gap-2">
             <span
               className={`w-2 h-2 rounded-full ${
                 isConnected ? "bg-emerald-400" : "bg-amber-400 animate-pulse"
               }`}
               title={isConnected ? "Подключено" : "Переподключение..."}
             />
-            <span className="font-display text-sm font-bold tracking-wider">
+            <span className="font-display text-xs sm:text-sm font-bold tracking-wider">
               {roomCode}
             </span>
           </div>
@@ -53,7 +53,7 @@ export function TopBar({
           <button
             type="button"
             onClick={onTogglePrivacy}
-            className={`px-3 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer ${
               privacyHidden ? "pact-btn-primary" : "pact-well hover:opacity-85"
             }`}
             title="Скрыть личные карты от соседа"
@@ -69,7 +69,7 @@ export function TopBar({
           <button
             type="button"
             onClick={onToggleTv}
-            className={`px-3 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer ${
               tvMode ? "pact-btn-primary" : "pact-well hover:opacity-85"
             }`}
             title="Режим Главного экрана для ТВ или ноутбука"
@@ -82,7 +82,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenRules}
-          className="pact-well px-3 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-1.5 hover:opacity-85 cursor-pointer"
+          className="pact-well px-2.5 sm:px-3 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-1.5 hover:opacity-85 cursor-pointer"
           aria-label="Как играть"
         >
           <HelpCircle className="w-4 h-4" style={{ color: "var(--accent)" }} />
@@ -92,7 +92,7 @@ export function TopBar({
         <button
           type="button"
           onClick={toggleTheme}
-          className="pact-well p-2.5 rounded-xl hover:opacity-85 cursor-pointer"
+          className="pact-well p-2 sm:p-2.5 rounded-xl hover:opacity-85 cursor-pointer"
           aria-label={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
           title={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
         >

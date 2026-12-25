@@ -18,11 +18,13 @@ import {
 } from "lucide-react";
 import type { RoomStatePayload } from "@/lib/types";
 import { CountdownTimer } from "@/components/CountdownTimer";
-import { playCue } from "@/lib/voiceNarrator";
+import { ActionCallout, type ActionCalloutPayload } from "@/components/ActionCallout";
+import { triggerTurnFeedback } from "@/lib/turnAlerts";
 
 interface EmpireGameProps {
   state: RoomStatePayload;
   tvMode?: boolean;
+  overlaySuppressed?: boolean;
   onAction: (payload: Record<string, unknown>) => Promise<void>;
   onPlayAgain: () => Promise<void>;
   onCloseRoom: () => Promise<void>;
@@ -31,6 +33,7 @@ interface EmpireGameProps {
 export function EmpireGame({
   state,
   tvMode = false,
+  overlaySuppressed = false,
   onAction,
   onPlayAgain,
   onCloseRoom,
@@ -44,6 +47,13 @@ export function EmpireGame({
   const [guessWord, setGuessWord] = useState("");
   const [countdownNum, setCountdownNum] = useState<number>(5);
   const [flashSecLeft, setFlashSecLeft] = useState<number>(0);
+  const [callout, setCallout] = useState<ActionCalloutPayload | null>(null);
+
+  const guessFormRef = React.useRef<HTMLDivElement | null>(null);
+  const prevTurnKeyRef = React.useRef<string>("");
+  const prevRewatchRef = React.useRef<boolean>(false);
+
+  const dismissCallout = React.useCallback(() => setCallout(null), []);
 
   // Live 5-4-3-2-1 countdown during EMPIRE_COUNTDOWN
   useEffect(() => {
@@ -57,13 +67,15 @@ export function EmpireGame({
     return () => clearInterval(id);
   }, [gs?.phaseCode, gs?.phaseEndsAt]);
 
-  // Live flash countdown & sound cue
+  // Live flash countdown, haptic vibration & sound cue
   useEffect(() => {
     if (!empire?.flashEndsAt) {
       setFlashSecLeft(0);
       return;
     }
-    playCue("flash");
+    if (!overlaySuppressed) {
+      triggerTurnFeedback({ tone: "flash", pattern: [100, 50, 100] });
+    }
     const update = () => {
       const left = Math.max(0, Math.ceil((new Date(empire.flashEndsAt!).getTime() - Date.now()) / 1000));
       setFlashSecLeft(left);
@@ -71,7 +83,57 @@ export function EmpireGame({
     update();
     const id = setInterval(update, 250);
     return () => clearInterval(id);
-  }, [empire?.flashEndsAt]);
+  }, [empire?.flashEndsAt, overlaySuppressed]);
+
+  // Signal: Emperor's turn in EMPIRE_GUESS
+  useEffect(() => {
+    if (!empire || !gs || tvMode || gs.phaseCode !== "EMPIRE_GUESS") return;
+    const myEmperorId = empire.allegiances[me.id] ?? me.id;
+    const isTurn = gs.activePlayerId === myEmperorId && gs.activePlayerId === me.id;
+    if (!isTurn) {
+      prevTurnKeyRef.current = "";
+      return;
+    }
+    const key = `${me.id}:${empire.lastEventNote ?? "start"}`;
+    if (prevTurnKeyRef.current !== key) {
+      prevTurnKeyRef.current = key;
+      setCallout({
+        id: `empire-turn-${key}`,
+        tone: "turn",
+        title: "Ваша очередь, Император! Выберите цель и слово",
+        subtitle: "Угадайте слово соперника, чтобы присоединить его Империю.",
+        actionLabel: "К ходу",
+        onAction: () => {
+          guessFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        },
+      });
+      if (!overlaySuppressed) {
+        triggerTurnFeedback({ tone: "ping", pattern: [80, 40, 80] });
+      }
+      requestAnimationFrame(() => {
+        guessFormRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    }
+  }, [empire, gs, tvMode, me.id, overlaySuppressed]);
+
+  // Signal: Rewatch majority vote started in EMPIRE_FLASH
+  useEffect(() => {
+    if (!empire || !gs || tvMode) return;
+    const active = Boolean(gs.phaseCode === "EMPIRE_LIVE_PLAY" && empire.rewatchActive);
+    if (active && !prevRewatchRef.current && empire.myRewatchVote === null) {
+      setCallout({
+        id: `empire-rewatch-${Date.now()}`,
+        tone: "vote",
+        title: "Пора голосовать! Запрошен повторный показ списка (5 сек)",
+        subtitle: "Проголосуйте «За показ» или «Против».",
+        actionLabel: "Понятно",
+      });
+      if (!overlaySuppressed) {
+        triggerTurnFeedback({ tone: "vote", pattern: [100, 50, 100] });
+      }
+    }
+    prevRewatchRef.current = active;
+  }, [empire, gs, tvMode, overlaySuppressed]);
 
   if (!empire || !gs) return null;
 
@@ -107,8 +169,23 @@ export function EmpireGame({
     setGuessWord("");
   };
 
+  const isMissEvent = Boolean(
+    empire.lastEventNote &&
+      (empire.lastEventNote.startsWith("Промах") || empire.lastEventNote.includes("ошибся"))
+  );
+  const isCaptureEvent = Boolean(
+    empire.lastEventNote &&
+      (empire.lastEventNote.includes("угадал") || empire.lastEventNote.includes("присоединил"))
+  );
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
+      <ActionCallout
+        callout={callout}
+        suppressed={overlaySuppressed}
+        onDismiss={dismissCallout}
+      />
+
       {/* Header / Theme */}
       <div className="pact-surface rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -124,30 +201,39 @@ export function EmpireGame({
               +{empire.botWordsCount} от сервера
             </span>
           )}
-          <CountdownTimer endsAt={gs.phaseEndsAt} />
+          {gs.phaseCode !== "EMPIRE_COUNTDOWN" && <CountdownTimer endsAt={gs.phaseEndsAt} />}
         </div>
       </div>
 
       {empire.lastEventNote && gs.phaseCode !== "EMPIRE_RESULT" && (
         <div
-          className="rounded-2xl px-4 py-3 text-sm font-semibold border"
-          style={{
-            backgroundColor: "var(--accent-soft)",
-            borderColor: "var(--accent)",
-          }}
+          className={`rounded-2xl px-4 py-3 text-xs sm:text-sm font-bold border-2 flex items-start gap-2.5 ${
+            isCaptureEvent
+              ? "pact-tone-success"
+              : isMissEvent
+                ? "pact-tone-danger"
+                : "pact-tone-warning"
+          }`}
         >
-          {empire.lastEventNote}
+          <Sparkles className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{empire.lastEventNote}</span>
         </div>
       )}
 
       {/* Phase 1: Submit Secret Word(s) */}
       {gs.phaseCode === "EMPIRE_SUBMIT" && (
         <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-lg font-bold">
+          {!tvMode && !empire.hasSubmitted && (
+            <div className="pact-tone-warning rounded-xl px-3 py-2 text-xs font-extrabold border flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping shrink-0" />
+              <span>Ваша очередь — загадайте слово</span>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-base sm:text-lg font-bold">
               Загадайте слово или персонажа
             </h3>
-            <span className="text-xs font-bold pact-well px-2.5 py-1 rounded-lg">
+            <span className="text-xs font-bold pact-well px-2.5 py-1 rounded-lg shrink-0 whitespace-nowrap">
               Слов готово: {empire.submittedCount}/{empire.totalRequiredWords}
             </span>
           </div>
@@ -223,8 +309,8 @@ export function EmpireGame({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-lg font-bold flex items-center gap-2">
-                <Eye className="w-5 h-5" style={{ color: "var(--accent)" }} />
-                <span>Запоминайте список! ({flashSecLeft}с)</span>
+                <Eye className="w-5 h-5 shrink-0" style={{ color: "var(--accent)" }} />
+                <span>Запоминайте список!</span>
               </h3>
               <p className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>
                 Скоро список автоматически скроется со всех экранов.
@@ -333,7 +419,7 @@ export function EmpireGame({
 
       {/* Phase 3b: Guess & Conquer (Interactive / Multi-Spy) */}
       {gs.phaseCode === "EMPIRE_GUESS" && (
-        <section className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4">
+        <section ref={guessFormRef} className="pact-surface rounded-3xl p-5 sm:p-6 space-y-4">
           <div className="flex items-center gap-2.5">
             <Crown className="w-5 h-5" style={{ color: "var(--accent)" }} />
             <h3 className="font-display text-base sm:text-lg font-bold">
@@ -360,14 +446,14 @@ export function EmpireGame({
                         key={p.id}
                         type="button"
                         onClick={() => setTargetId(p.id)}
-                        className={`p-3 rounded-xl border text-sm font-bold cursor-pointer ${
+                        className={`p-3 rounded-xl border text-sm font-bold cursor-pointer min-w-0 break-words ${
                           targetId === p.id ? "pact-btn-primary border-transparent" : "pact-well"
                         }`}
                       >
                         {p.nickname}
                         {state.room.playModeCode !== "PASS_AND_PLAY" &&
                           p.connectionStatus !== "online" && (
-                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-500/25 text-slate-300">
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-500/20 opacity-80">
                               {p.connectionStatus === "reconnecting" ? "Переподкл." : "Оффлайн"}
                             </span>
                           )}
@@ -415,7 +501,7 @@ export function EmpireGame({
           ) : (
             <div className="pact-well rounded-2xl p-4 text-sm" style={{ color: "var(--text-muted)" }}>
               {!tvMode && myEmperorId === gs.activePlayerId
-                ? `Вы вассал Императора ${activeEmperor?.nickname}. Подсказывайте ему!`
+                ? `Сейчас ходит ваш Император ${activeEmperor?.nickname} — подсказывайте!`
                 : "Ожидайте хода активного Императора."}
             </div>
           )}
@@ -442,12 +528,12 @@ export function EmpireGame({
                 {empire.memorizeList.map((item) => (
                   <div
                     key={item.displayOrder}
-                    className="pact-well rounded-xl p-3 flex items-center justify-between gap-2 text-xs font-bold"
+                    className="pact-well rounded-xl p-3 flex flex-col items-start gap-1 min-w-0 text-xs font-bold"
                   >
-                    <span className="truncate">{item.wordDisplay}</span>
+                    <span className="break-words w-full leading-snug">{item.wordDisplay}</span>
                     {item.isBot && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] shrink-0">
-                        Фальш-слово от сервера
+                      <span className="px-1.5 py-0.5 rounded pact-tone-badge-amber text-[10px] font-extrabold">
+                        Фальш-слово
                       </span>
                     )}
                   </div>

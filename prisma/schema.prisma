@@ -190,6 +190,7 @@ model Room {
   bunkerSlots        Int?                @map("bunker_slots")
   hostPlayerId       String?             @map("host_player_id") @db.Uuid
   roundTimerSec      Int                 @default(60) @map("round_timer_sec")
+  voteTimerSec       Int                 @default(60) @map("vote_timer_sec")
   createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
   lastActivityAt     DateTime            @default(now()) @map("last_activity_at") @db.Timestamptz(6)
   expiresAt          DateTime            @default(dbgenerated("NOW() + INTERVAL '24 hours'")) @map("expires_at") @db.Timestamptz(6)

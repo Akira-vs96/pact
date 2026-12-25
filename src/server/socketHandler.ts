@@ -11,8 +11,10 @@ import {
 import {
   autoRevealBunkerCard,
   beginBunkerRevealPhase,
+  beginBunkerVotePhase,
   BUNKER_VOTE_DURATION_SEC,
   castBunkerVote,
+  finishBunkerSpeech,
   handleBunkerPlayerKicked,
   resolveBunkerVote,
   revealBunkerCard,
@@ -87,7 +89,11 @@ async function resolveNextPassViewerId(roomId: string): Promise<string | null> {
 
   const alive = players.filter((p) => p.isAlive);
 
-  if (gs.phaseCode === "BUNKER_REVEAL" || gs.phaseCode === "EMPIRE_GUESS") {
+  if (
+    gs.phaseCode === "BUNKER_REVEAL" ||
+    gs.phaseCode === "BUNKER_SPEECH" ||
+    gs.phaseCode === "EMPIRE_GUESS"
+  ) {
     return gs.activePlayerId ?? alive[0]?.id ?? null;
   }
 
@@ -202,6 +208,7 @@ function scheduleVoteDeadline(
   expectedPhase: "MAFIA_VOTE" | "BUNKER_VOTE" | "BUNKER_TIEBREAK",
   expectedRound: number,
   roundTimerSec: number,
+  voteTimerSec: number,
   durationMs: number
 ) {
   clearRoomTimer(roomId);
@@ -219,7 +226,7 @@ function scheduleVoteDeadline(
         return;
       }
 
-      await resolveBunkerVote(roomId, roundTimerSec);
+      await resolveBunkerVote(roomId, roundTimerSec, voteTimerSec);
       await broadcastRoomState(io, roomId);
       await schedulePhaseTimer(io, roomId);
     } catch (err) {
@@ -233,7 +240,7 @@ async function schedulePhaseTimer(io: SocketIOServer, roomId: string) {
   const [room, gs] = await Promise.all([
     prisma.room.findUnique({
       where: { id: roomId },
-      select: { playModeCode: true, roundTimerSec: true, statusCode: true },
+      select: { playModeCode: true, roundTimerSec: true, voteTimerSec: true, statusCode: true },
     }),
     prisma.gameState.findUnique({
       where: { roomId },
@@ -249,18 +256,27 @@ async function schedulePhaseTimer(io: SocketIOServer, roomId: string) {
   if (gs.phaseCode === "BUNKER_VOTE" || gs.phaseCode === "BUNKER_TIEBREAK") {
     const ms = gs.phaseEndsAt
       ? Math.max(1000, gs.phaseEndsAt.getTime() - Date.now())
-      : BUNKER_VOTE_DURATION_SEC * 1000;
-    scheduleVoteDeadline(io, roomId, gs.phaseCode, gs.roundNumber, room.roundTimerSec, ms);
+      : (room.voteTimerSec || BUNKER_VOTE_DURATION_SEC) * 1000;
+    scheduleVoteDeadline(
+      io,
+      roomId,
+      gs.phaseCode,
+      gs.roundNumber,
+      room.roundTimerSec,
+      room.voteTimerSec,
+      ms
+    );
     return;
   }
 
   if (gs.phaseCode === "BUNKER_REVEAL" && gs.activePlayerId) {
     clearRoomTimer(roomId);
+    if (room.roundTimerSec <= 0 || !gs.phaseEndsAt) {
+      return;
+    }
     const expectedRound = gs.roundNumber;
     const expectedActive = gs.activePlayerId;
-    const ms = gs.phaseEndsAt
-      ? Math.max(1000, gs.phaseEndsAt.getTime() - Date.now())
-      : room.roundTimerSec * 1000;
+    const ms = Math.max(1000, gs.phaseEndsAt.getTime() - Date.now());
     const t = setTimeout(async () => {
       try {
         await autoRevealBunkerCard(roomId, expectedRound, expectedActive, room.roundTimerSec);
@@ -274,11 +290,105 @@ async function schedulePhaseTimer(io: SocketIOServer, roomId: string) {
     return;
   }
 
+  if (gs.phaseCode === "BUNKER_SPEECH" && gs.activePlayerId) {
+    clearRoomTimer(roomId);
+    if (room.roundTimerSec <= 0 || !gs.phaseEndsAt) {
+      return;
+    }
+    const expectedRound = gs.roundNumber;
+    const expectedActive = gs.activePlayerId;
+    const ms = Math.max(1000, gs.phaseEndsAt.getTime() - Date.now());
+    const t = setTimeout(async () => {
+      try {
+        const current = await prisma.gameState.findUnique({ where: { roomId } });
+        if (
+          !current ||
+          current.phaseCode !== "BUNKER_SPEECH" ||
+          current.roundNumber !== expectedRound ||
+          current.activePlayerId !== expectedActive
+        ) {
+          return;
+        }
+        await finishBunkerSpeech(roomId, expectedActive, room.roundTimerSec, room.voteTimerSec, true);
+        await broadcastRoomState(io, roomId);
+        await schedulePhaseTimer(io, roomId);
+      } catch (err) {
+        console.error("[BunkerTimer] speech auto-finish error:", err);
+      }
+    }, ms);
+    roomTimers.set(roomId, t);
+    return;
+  }
+
+  if (gs.phaseCode === "BUNKER_DISCUSS") {
+    clearRoomTimer(roomId);
+    if (!gs.phaseEndsAt) {
+      return;
+    }
+    const expectedRound = gs.roundNumber;
+    const ms = Math.max(1000, gs.phaseEndsAt.getTime() - Date.now());
+    const t = setTimeout(async () => {
+      try {
+        const current = await prisma.gameState.findUnique({ where: { roomId } });
+        if (
+          !current ||
+          current.phaseCode !== "BUNKER_DISCUSS" ||
+          current.roundNumber !== expectedRound
+        ) {
+          return;
+        }
+        await beginBunkerVotePhase(roomId, room.voteTimerSec);
+        await broadcastRoomState(io, roomId);
+        await schedulePhaseTimer(io, roomId);
+      } catch (err) {
+        console.error("[BunkerTimer] discuss auto-vote error:", err);
+      }
+    }, ms);
+    roomTimers.set(roomId, t);
+    return;
+  }
+
   if (gs.phaseCode === "MAFIA_VOTE") {
     const ms = gs.phaseEndsAt
       ? Math.max(1000, gs.phaseEndsAt.getTime() - Date.now())
       : MAFIA_VOTE_DURATION_SEC * 1000;
-    scheduleVoteDeadline(io, roomId, "MAFIA_VOTE", gs.roundNumber, room.roundTimerSec, ms);
+    scheduleVoteDeadline(
+      io,
+      roomId,
+      "MAFIA_VOTE",
+      gs.roundNumber,
+      room.roundTimerSec,
+      room.voteTimerSec,
+      ms
+    );
+    return;
+  }
+
+  if (gs.phaseCode === "MAFIA_LAST_WORD") {
+    clearRoomTimer(roomId);
+    if (!gs.phaseEndsAt) {
+      return;
+    }
+    const expectedRound = gs.roundNumber;
+    const ms = Math.max(1000, gs.phaseEndsAt.getTime() - Date.now());
+    const t = setTimeout(async () => {
+      try {
+        const current = await prisma.gameState.findUnique({ where: { roomId } });
+        if (
+          !current ||
+          current.phaseCode !== "MAFIA_LAST_WORD" ||
+          current.roundNumber !== expectedRound
+        ) {
+          return;
+        }
+        await advanceMafiaPhase(roomId, room.roundTimerSec);
+        await broadcastRoomState(io, roomId);
+        await schedulePhaseTimer(io, roomId);
+      } catch (err) {
+        console.error("[MafiaTimer] last-word auto-advance error:", err);
+      }
+    }, ms);
+    roomTimers.set(roomId, t);
     return;
   }
 
@@ -346,7 +456,8 @@ const settingsSchema = z.object({
   botWordsCount: z.number().int().min(0).max(5).optional(),
   revealDurationSec: z.number().int().min(5).max(10).optional(),
   bunkerSlots: z.number().int().min(1).max(8).nullable().optional(),
-  roundTimerSec: z.number().int().min(20).max(180).optional(),
+  roundTimerSec: z.union([z.literal(0), z.number().int().min(20).max(180)]).optional(),
+  voteTimerSec: z.number().int().min(30).max(180).optional(),
   mafiaConfig: z.record(z.string(), z.number().int().min(0).max(6)).optional(),
   empireThemeId: z.number().int().nullable().optional(),
   empireCustomTheme: z.string().trim().max(120).nullable().optional(),
@@ -451,6 +562,7 @@ export function registerSocketHandlers(io: SocketIOServer) {
           revealDurationSec,
           bunkerSlots,
           roundTimerSec,
+          voteTimerSec,
           mafiaConfig,
           empireThemeId,
           empireCustomTheme,
@@ -474,7 +586,8 @@ export function registerSocketHandlers(io: SocketIOServer) {
               ...(botWordsCount !== undefined ? { botWordsCount } : {}),
               ...(revealDurationSec !== undefined ? { revealDurationSec } : {}),
               ...(bunkerSlots !== undefined ? { bunkerSlots } : {}),
-              ...(roundTimerSec ? { roundTimerSec } : {}),
+              ...(roundTimerSec !== undefined ? { roundTimerSec } : {}),
+              ...(voteTimerSec !== undefined ? { voteTimerSec } : {}),
               lastActivityAt: new Date(),
             },
           });
@@ -655,7 +768,12 @@ export function registerSocketHandlers(io: SocketIOServer) {
       // IN_PROGRESS kick
       let note = `Игрок ${target.nickname} исключён хостом.`;
       if (room.gameTypeCode === "BUNKER") {
-        const res = await handleBunkerPlayerKicked(room.id, target.id, room.roundTimerSec);
+        const res = await handleBunkerPlayerKicked(
+          room.id,
+          target.id,
+          room.roundTimerSec,
+          room.voteTimerSec
+        );
         note = res.note;
         await schedulePhaseTimer(io, room.id);
       } else if (room.gameTypeCode === "MAFIA") {
@@ -938,7 +1056,7 @@ export function registerSocketHandlers(io: SocketIOServer) {
         // BUNKER ACTIONS
         if (action === "bunker:begin-reveal") {
           if (room.hostPlayerId !== meta.playerId) throw new Error("Только хост может начать раунд.");
-          await beginBunkerRevealPhase(room.id, room.roundTimerSec);
+          await beginBunkerRevealPhase(room.id, room.roundTimerSec, room.voteTimerSec);
           await schedulePhaseTimer(io, room.id);
         } else if (action === "bunker:reveal-card") {
           await revealBunkerCard(
@@ -947,6 +1065,21 @@ export function registerSocketHandlers(io: SocketIOServer) {
             String(payload.playerCardId ?? ""),
             room.roundTimerSec
           );
+          await schedulePhaseTimer(io, room.id);
+        } else if (action === "bunker:finish-speech") {
+          await finishBunkerSpeech(
+            room.id,
+            actorId,
+            room.roundTimerSec,
+            room.voteTimerSec,
+            room.hostPlayerId === meta.playerId
+          );
+          await schedulePhaseTimer(io, room.id);
+        } else if (action === "bunker:begin-vote") {
+          if (room.hostPlayerId !== meta.playerId) {
+            throw new Error("Только хост может начать голосование.");
+          }
+          await beginBunkerVotePhase(room.id, room.voteTimerSec);
           await schedulePhaseTimer(io, room.id);
         } else if (action === "bunker:use-special") {
           await useBunkerSpecialCard(
@@ -960,7 +1093,8 @@ export function registerSocketHandlers(io: SocketIOServer) {
             room.id,
             actorId,
             String(payload.targetPlayerId ?? ""),
-            room.roundTimerSec
+            room.roundTimerSec,
+            room.voteTimerSec
           );
           if (res.expired) {
             note = "Время голосования вышло — итоги подведены.";
@@ -971,7 +1105,15 @@ export function registerSocketHandlers(io: SocketIOServer) {
         }
         // MAFIA ACTIONS
         else if (action === "mafia:next-phase") {
-          if (room.hostPlayerId !== meta.playerId) throw new Error("Только хост может переключать фазу.");
+          const gsNow = await prisma.gameState.findUnique({
+            where: { roomId: room.id },
+            select: { phaseCode: true, activePlayerId: true },
+          });
+          const canFinishLastWord =
+            gsNow?.phaseCode === "MAFIA_LAST_WORD" && gsNow.activePlayerId === actorId;
+          if (room.hostPlayerId !== meta.playerId && !canFinishLastWord) {
+            throw new Error("Только хост может переключать фазу.");
+          }
           await advanceMafiaPhase(room.id, room.roundTimerSec);
           await schedulePhaseTimer(io, room.id);
         } else if (action === "mafia:nominate") {

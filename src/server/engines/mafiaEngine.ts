@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { shuffleArray } from "./helpers";
 
 export const MAFIA_VOTE_DURATION_SEC = 60;
+export const MAFIA_LAST_WORD_DURATION_SEC = 25;
 
 export const NIGHT_ACTIVE_ROLES = [
   "MAFIA",
@@ -442,15 +443,21 @@ export async function startMafiaGame(roomId: string) {
 }
 
 export async function advanceMafiaPhase(roomId: string, roundTimerSec: number) {
-  const gs = await prisma.gameState.findUnique({ where: { roomId } });
+  const [room, gs] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+    prisma.gameState.findUnique({ where: { roomId } }),
+  ]);
   if (!gs) return;
+  const isPass = room?.playModeCode === "PASS_AND_PLAY";
 
   if (gs.phaseCode === "MAFIA_MEET" || gs.phaseCode === "MAFIA_MORNING") {
     await prisma.gameState.update({
       where: { roomId },
       data: {
         phaseCode: "MAFIA_DAY",
-        phaseEndsAt: new Date(Date.now() + roundTimerSec * 1000),
+        activePlayerId: null,
+        phaseEndsAt:
+          isPass || roundTimerSec <= 0 ? null : new Date(Date.now() + roundTimerSec * 1000),
         winnerSummary: null,
       },
     });
@@ -459,11 +466,21 @@ export async function advanceMafiaPhase(roomId: string, roundTimerSec: number) {
       where: { roomId },
       data: {
         phaseCode: "MAFIA_VOTE",
-        phaseEndsAt: new Date(Date.now() + MAFIA_VOTE_DURATION_SEC * 1000),
+        activePlayerId: null,
+        phaseEndsAt: isPass ? null : new Date(Date.now() + MAFIA_VOTE_DURATION_SEC * 1000),
       },
     });
   } else if (gs.phaseCode === "MAFIA_VOTE") {
     await resolveMafiaDayVote(roomId);
+  } else if (gs.phaseCode === "MAFIA_LAST_WORD") {
+    await prisma.gameState.update({
+      where: { roomId },
+      data: {
+        phaseCode: "MAFIA_NIGHT",
+        activePlayerId: null,
+        phaseEndsAt: isPass ? null : new Date(Date.now() + 45 * 1000),
+      },
+    });
   } else if (gs.phaseCode === "MAFIA_NIGHT") {
     await resolveMafiaNight(roomId);
   }
@@ -580,8 +597,12 @@ export async function castMafiaVote(
 }
 
 export async function resolveMafiaDayVote(roomId: string) {
-  const gs = await prisma.gameState.findUnique({ where: { roomId } });
+  const [room, gs] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+    prisma.gameState.findUnique({ where: { roomId } }),
+  ]);
   if (!gs || gs.phaseCode !== "MAFIA_VOTE") return;
+  const isPass = room?.playModeCode === "PASS_AND_PLAY";
 
   const votes = await prisma.vote.findMany({
     where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 },
@@ -632,8 +653,22 @@ export async function resolveMafiaDayVote(roomId: string) {
       where: { roomId },
       data: {
         phaseCode: "MAFIA_RESULT",
+        activePlayerId: null,
         phaseEndsAt: null,
         winnerSummary: win.winnerSummary,
+      },
+    });
+    return;
+  }
+
+  if (eliminatedId) {
+    await prisma.gameState.update({
+      where: { roomId },
+      data: {
+        phaseCode: "MAFIA_LAST_WORD",
+        activePlayerId: eliminatedId,
+        phaseEndsAt: isPass ? null : new Date(Date.now() + MAFIA_LAST_WORD_DURATION_SEC * 1000),
+        winnerSummary: note,
       },
     });
     return;
@@ -643,7 +678,8 @@ export async function resolveMafiaDayVote(roomId: string) {
     where: { roomId },
     data: {
       phaseCode: "MAFIA_NIGHT",
-      phaseEndsAt: new Date(Date.now() + 45 * 1000),
+      activePlayerId: null,
+      phaseEndsAt: isPass ? null : new Date(Date.now() + 45 * 1000),
       winnerSummary: note,
     },
   });
@@ -807,8 +843,12 @@ export async function submitMafiaNightSleep(roomId: string, actorId: string) {
 }
 
 export async function resolveMafiaNight(roomId: string) {
-  const gs = await prisma.gameState.findUnique({ where: { roomId } });
+  const [room, gs] = await Promise.all([
+    prisma.room.findUnique({ where: { id: roomId }, select: { playModeCode: true } }),
+    prisma.gameState.findUnique({ where: { roomId } }),
+  ]);
   if (!gs || gs.phaseCode !== "MAFIA_NIGHT") return;
+  const isPass = room?.playModeCode === "PASS_AND_PLAY";
 
   const players = await prisma.sessionPlayer.findMany({
     where: { roomId },
@@ -899,6 +939,7 @@ export async function resolveMafiaNight(roomId: string) {
       where: { roomId },
       data: {
         phaseCode: "MAFIA_RESULT",
+        activePlayerId: null,
         phaseEndsAt: null,
         winnerSummary: `${res.morningSummary} ${win.winnerSummary ?? ""}`.trim(),
       },
@@ -906,12 +947,14 @@ export async function resolveMafiaNight(roomId: string) {
     return;
   }
 
+  const morningDurationSec = res.killedPlayerIds.length > 0 ? MAFIA_LAST_WORD_DURATION_SEC : 20;
   await prisma.gameState.update({
     where: { roomId },
     data: {
       phaseCode: "MAFIA_MORNING",
       roundNumber: gs.roundNumber + 1,
-      phaseEndsAt: new Date(Date.now() + 20 * 1000),
+      activePlayerId: res.killedPlayerIds[0] ?? null,
+      phaseEndsAt: isPass ? null : new Date(Date.now() + morningDurationSec * 1000),
       winnerSummary: res.morningSummary,
     },
   });
@@ -995,6 +1038,27 @@ export async function handleMafiaPlayerKicked(
         note: `${baseNote} Голосование завершено.`,
       };
     }
+  } else if (gs.phaseCode === "MAFIA_LAST_WORD" && gs.activePlayerId === targetPlayerId) {
+    await prisma.gameState.update({
+      where: { roomId },
+      data: {
+        phaseCode: "MAFIA_NIGHT",
+        activePlayerId: null,
+        phaseEndsAt:
+          room?.playModeCode === "PASS_AND_PLAY" ? null : new Date(Date.now() + 45 * 1000),
+        winnerSummary: `${baseNote} Наступает ночь.`,
+      },
+    });
+    return {
+      phaseChanged: true,
+      nextPhaseCode: "MAFIA_NIGHT",
+      note: `${baseNote} Переходим к ночи.`,
+    };
+  } else if (gs.phaseCode === "MAFIA_MORNING" && gs.activePlayerId === targetPlayerId) {
+    await prisma.gameState.update({
+      where: { roomId },
+      data: { activePlayerId: null },
+    });
   } else if (gs.phaseCode === "MAFIA_NIGHT") {
     const prevPhase = gs.phaseCode;
     await checkAndResolveMafiaNight(roomId, gs.roundNumber, room?.playModeCode ?? "IN_PERSON");

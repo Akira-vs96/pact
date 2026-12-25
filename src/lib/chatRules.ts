@@ -16,6 +16,7 @@ export interface ChatPermissionInput {
   phaseCode?: string | null;
   isAlive: boolean;
   mafiaRoleCode?: string | null;
+  isLastWordSpeaker?: boolean;
 }
 
 const MAFIA_CLAN_ROLES = new Set(["MAFIA", "DON", "LAWYER"]);
@@ -91,6 +92,19 @@ export function computeChatPermissions(input: ChatPermissionInput): ChatPermissi
   // Mafia: strict day / night / dead isolation
   if (input.gameTypeCode === "MAFIA") {
     if (!input.isAlive) {
+      if (
+        input.isLastWordSpeaker &&
+        (phase === "MAFIA_LAST_WORD" || phase === "MAFIA_MORNING")
+      ) {
+        return {
+          enabled: true,
+          readableChannels: ["GENERAL", "DEAD"],
+          writableChannels: ["GENERAL"],
+          voiceChannel: "GENERAL",
+          defaultChannel: "GENERAL",
+          phaseNotice: "Ваше последнее слово — общий чат и голос временно открыты.",
+        };
+      }
       return {
         enabled: true,
         readableChannels: ["GENERAL", "DEAD"],

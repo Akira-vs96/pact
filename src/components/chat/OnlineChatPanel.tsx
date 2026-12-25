@@ -311,7 +311,7 @@ export function OnlineChatPanel({
         </div>
 
         {chatConfig.phaseNotice && (
-          <div className="text-[11px] font-semibold px-2.5 py-1.5 rounded-xl bg-amber-500/10 text-amber-300 flex items-center gap-1.5">
+          <div className="pact-tone-warning text-[11px] font-semibold px-2.5 py-1.5 rounded-xl border flex items-center gap-1.5">
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span>{chatConfig.phaseNotice}</span>
           </div>

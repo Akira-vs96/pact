@@ -78,6 +78,20 @@ describe("Chat Visibility & Channel Isolation Rules", () => {
     expect(deadPlayer.readableChannels).toEqual(["GENERAL", "DEAD"]);
     expect(deadPlayer.writableChannels).toEqual(["DEAD"]);
     expect(deadPlayer.voiceChannel).toBe("DEAD");
+
+    // Eliminated speaker during MAFIA_LAST_WORD -> temporarily allowed GENERAL write & voice
+    const lastWordSpeaker = computeChatPermissions({
+      playModeCode: "ONLINE",
+      gameTypeCode: "MAFIA",
+      statusCode: "IN_PROGRESS",
+      phaseCode: "MAFIA_LAST_WORD",
+      isAlive: false,
+      mafiaRoleCode: "CIVILIAN",
+      isLastWordSpeaker: true,
+    });
+    expect(lastWordSpeaker.readableChannels).toEqual(["GENERAL", "DEAD"]);
+    expect(lastWordSpeaker.writableChannels).toEqual(["GENERAL"]);
+    expect(lastWordSpeaker.voiceChannel).toBe("GENERAL");
   });
 
   it("moves eliminated Bunker players to observer DEAD channel while keeping GENERAL read-only", () => {

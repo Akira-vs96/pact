@@ -34,6 +34,7 @@ function baseSnapshot(gameTypeCode: "BUNKER" | "MAFIA" | "EMPIRE", phaseCode: st
       bunkerSlots: 2,
       hostPlayerId: "p1",
       roundTimerSec: 60,
+      voteTimerSec: 60,
       createdAt: new Date(),
       lastActivityAt: new Date(),
       expiresAt: new Date(Date.now() + 3600_000),
@@ -188,6 +189,61 @@ describe("projectRoomStateForPlayer privacy guarantees", () => {
     const viewP1 = projectRoomStateForPlayer(snap, "p1");
     expect(viewP1?.bunker?.myCards.map((c) => c.title)).toEqual(["Хирург"]);
     expect(viewP1?.bunker?.revealedCardsByPlayer["p2"]).toEqual([]);
+  });
+
+  it("projects bunker.currentReveal during BUNKER_SPEECH", () => {
+    const snap = baseSnapshot("BUNKER", "BUNKER_SPEECH");
+    snap.bunker = {
+      allPlayerCards: [
+        {
+          id: "c1",
+          roomId: "room-1",
+          playerId: "p1",
+          cardId: 1,
+          isRevealed: true,
+          revealedInRound: 1,
+          isUsed: false,
+          card: {
+            id: 1,
+            categoryCode: "PROFESSION",
+            title: "Хирург",
+            detail: "Проводит сложные операции.",
+            utilityScore: 5,
+            actionEffectCode: null,
+            isAdult: false,
+            category: {
+              code: "PROFESSION",
+              label: "Профессия",
+              isMandatoryFirstRound: true,
+              sortOrder: 1,
+            },
+          },
+        },
+      ],
+      roomEvents: [],
+      currentVotes: [],
+      stage1Votes: [],
+    };
+
+    const view = projectRoomStateForPlayer(snap, "p2");
+    expect(view?.bunker?.currentReveal?.playerNickname).toBe("Алиса");
+    expect(view?.bunker?.currentReveal?.card.title).toBe("Хирург");
+  });
+
+  it("projects mafia.lastWordPlayer during MAFIA_LAST_WORD", () => {
+    const snap = baseSnapshot("MAFIA", "MAFIA_LAST_WORD");
+    snap.room.gameState!.activePlayerId = "p2";
+    snap.mafia = {
+      roles: [],
+      nominations: [],
+      votes: [],
+      currentNightActions: [],
+      allCheckActions: [],
+      prevRoundActions: [],
+    };
+
+    const view = projectRoomStateForPlayer(snap, "p1");
+    expect(view?.mafia?.lastWordPlayer).toEqual({ id: "p2", nickname: "Боб" });
   });
 
   it("never leaks Mafia allies to a Civilian player", () => {
