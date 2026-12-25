@@ -12,17 +12,21 @@ import { getEmpireWordsPerPlayer } from "./engines/empireEngine";
 import { getDefaultMafiaConfig, getRequiredMafiaNightSteps } from "./engines/mafiaEngine";
 import { buildChatAuthForPlayer } from "./chatService";
 import { getPlayerConnectionStatus } from "./roomPresence";
+import { getStaticCatalogs, type StaticCatalogs } from "./staticCatalogCache";
 
-/**
- * Builds a strict, per-player sanitized state payload.
- * Never leaks hidden Bunker cards, other players' Mafia roles, or unguessed Empire words.
- */
-export async function buildPlayerRoomState(
-  roomId: string,
-  viewerPlayerId: string,
-  passViewerId?: string
-): Promise<RoomStatePayload | null> {
-  const room = await prisma.room.findUnique({
+type LoadedRoom = NonNullable<Awaited<ReturnType<typeof fetchRoomWithRelations>>>;
+type LoadedBunkerCard = Awaited<ReturnType<typeof fetchBunkerCards>>[number];
+type LoadedBunkerEvent = Awaited<ReturnType<typeof fetchBunkerEvents>>[number];
+type LoadedVote = Awaited<ReturnType<typeof prisma.vote.findMany>>[number];
+type LoadedMafiaRole = Awaited<ReturnType<typeof fetchMafiaRoles>>[number];
+type LoadedMafiaNomination = Awaited<ReturnType<typeof prisma.mafiaNomination.findMany>>[number];
+type LoadedMafiaNightAction = Awaited<ReturnType<typeof prisma.mafiaNightAction.findMany>>[number];
+type LoadedEmpireSubmission = Awaited<ReturnType<typeof prisma.empireSubmission.findMany>>[number];
+type LoadedEmpireAllegiance = Awaited<ReturnType<typeof prisma.empireAllegiance.findMany>>[number];
+type LoadedEmpireRewatchVote = Awaited<ReturnType<typeof prisma.empireRewatchVote.findMany>>[number];
+
+function fetchRoomWithRelations(roomId: string) {
+  return prisma.room.findUnique({
     where: { id: roomId },
     include: {
       players: { orderBy: { seatOrder: "asc" } },
@@ -37,27 +41,139 @@ export async function buildPlayerRoomState(
       mafiaConfigs: true,
     },
   });
+}
+
+function fetchBunkerCards(roomId: string) {
+  return prisma.bunkerPlayerCard.findMany({
+    where: { roomId },
+    include: { card: { include: { category: true } } },
+    orderBy: { card: { category: { sortOrder: "asc" } } },
+  });
+}
+
+function fetchBunkerEvents(roomId: string) {
+  return prisma.bunkerRoomEvent.findMany({
+    where: { roomId },
+    include: { event: true },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
+function fetchMafiaRoles(roomId: string) {
+  return prisma.mafiaPlayerRole.findMany({
+    where: { roomId },
+    include: { role: true },
+  });
+}
+
+export interface RoomStateSnapshot {
+  room: LoadedRoom;
+  catalogs: StaticCatalogs;
+  bunker: {
+    allPlayerCards: LoadedBunkerCard[];
+    roomEvents: LoadedBunkerEvent[];
+    currentVotes: LoadedVote[];
+    stage1Votes: LoadedVote[];
+  } | null;
+  mafia: {
+    roles: LoadedMafiaRole[];
+    nominations: LoadedMafiaNomination[];
+    votes: LoadedVote[];
+    currentNightActions: LoadedMafiaNightAction[];
+    allCheckActions: LoadedMafiaNightAction[];
+    prevRoundActions: LoadedMafiaNightAction[];
+  } | null;
+  empire: {
+    submissions: LoadedEmpireSubmission[];
+    allegiances: LoadedEmpireAllegiance[];
+    rewatchVotes: LoadedEmpireRewatchVote[];
+  } | null;
+}
+
+/**
+ * Loads all room data once per broadcast so per-player projection performs zero DB queries.
+ */
+export async function loadRoomStateSnapshot(roomId: string): Promise<RoomStateSnapshot | null> {
+  const [room, catalogs] = await Promise.all([
+    fetchRoomWithRelations(roomId),
+    getStaticCatalogs(),
+  ]);
 
   if (!room) return null;
 
+  const gs = room.gameState;
+  let bunker: RoomStateSnapshot["bunker"] = null;
+  let mafia: RoomStateSnapshot["mafia"] = null;
+  let empire: RoomStateSnapshot["empire"] = null;
+
+  if (gs && room.gameTypeCode === "BUNKER") {
+    const isTiebreak = gs.phaseCode === "BUNKER_TIEBREAK";
+    const voteStage = isTiebreak ? 2 : 1;
+    const [allPlayerCards, roomEvents, currentVotes, stage1Votes] = await Promise.all([
+      fetchBunkerCards(roomId),
+      fetchBunkerEvents(roomId),
+      prisma.vote.findMany({ where: { roomId, roundNumber: gs.roundNumber, voteStage } }),
+      isTiebreak
+        ? prisma.vote.findMany({ where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 } })
+        : Promise.resolve<LoadedVote[]>([]),
+    ]);
+    bunker = { allPlayerCards, roomEvents, currentVotes, stage1Votes };
+  } else if (gs && room.gameTypeCode === "MAFIA") {
+    const [roles, nominations, votes, currentNightActions, allCheckActions, prevRoundActions] =
+      await Promise.all([
+        fetchMafiaRoles(roomId),
+        prisma.mafiaNomination.findMany({ where: { roomId, roundNumber: gs.roundNumber } }),
+        prisma.vote.findMany({ where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 } }),
+        prisma.mafiaNightAction.findMany({ where: { roomId, roundNumber: gs.roundNumber } }),
+        prisma.mafiaNightAction.findMany({
+          where: { roomId, resultNote: { not: null } },
+          orderBy: { roundNumber: "desc" },
+        }),
+        gs.roundNumber > 1
+          ? prisma.mafiaNightAction.findMany({
+              where: { roomId, roundNumber: gs.roundNumber - 1 },
+            })
+          : Promise.resolve<LoadedMafiaNightAction[]>([]),
+      ]);
+    mafia = { roles, nominations, votes, currentNightActions, allCheckActions, prevRoundActions };
+  } else if (gs && room.gameTypeCode === "EMPIRE") {
+    const [submissions, allegiances, rewatchVotes] = await Promise.all([
+      prisma.empireSubmission.findMany({ where: { roomId }, orderBy: { displayOrder: "asc" } }),
+      prisma.empireAllegiance.findMany({ where: { roomId } }),
+      gs.empireRewatchActive
+        ? prisma.empireRewatchVote.findMany({
+            where: { roomId, requestNumber: gs.empireRewatchCount },
+          })
+        : Promise.resolve<LoadedEmpireRewatchVote[]>([]),
+    ]);
+    empire = { submissions, allegiances, rewatchVotes };
+  }
+
+  return { room, catalogs, bunker, mafia, empire };
+}
+
+/**
+ * Pure synchronous per-player sanitized projection built from a loaded snapshot.
+ * Never leaks hidden Bunker cards, other players' Mafia roles, or unguessed Empire words.
+ */
+export function projectRoomStateForPlayer(
+  snapshot: RoomStateSnapshot,
+  viewerPlayerId: string,
+  passViewerId?: string
+): RoomStatePayload | null {
+  const { room, catalogs } = snapshot;
   const me = room.players.find((p) => p.id === viewerPlayerId);
   if (!me) return null;
 
-  // In PASS_AND_PLAY mode, host can switch which player is currently holding the phone
   const effectivePlayer =
     room.playModeCode === "PASS_AND_PLAY" && me.isHost && passViewerId
       ? (room.players.find((p) => p.id === passViewerId) ?? me)
       : me;
   const targetViewerId = effectivePlayer.id;
 
-  const [subModesRows, mafiaRolesRows, empireThemesRows] = await Promise.all([
-    prisma.gameSubMode.findMany({ orderBy: { sortOrder: "asc" } }),
-    prisma.mafiaRole.findMany({ orderBy: { nightOrder: "asc" } }),
-    prisma.empireTheme.findMany({
-      where: room.allowAdult ? undefined : { isAdult: false },
-      orderBy: { id: "asc" },
-    }),
-  ]);
+  const empireThemesRows = room.allowAdult
+    ? catalogs.empireThemes
+    : catalogs.empireThemes.filter((t) => !t.isAdult);
 
   const mafiaConfig: Record<string, number> =
     room.mafiaConfigs.length > 0
@@ -70,22 +186,10 @@ export async function buildPlayerRoomState(
   let mafia: RoomStatePayload["mafia"] = null;
   let empire: RoomStatePayload["empire"] = null;
 
-  if (gs && room.gameTypeCode === "BUNKER") {
-    const [allPlayerCards, categoriesRows, roomEventsRows] = await Promise.all([
-      prisma.bunkerPlayerCard.findMany({
-        where: { roomId },
-        include: { card: { include: { category: true } } },
-        orderBy: { card: { category: { sortOrder: "asc" } } },
-      }),
-      prisma.bunkerCardCategory.findMany({ orderBy: { sortOrder: "asc" } }),
-      prisma.bunkerRoomEvent.findMany({
-        where: { roomId },
-        include: { event: true },
-        orderBy: { createdAt: "desc" },
-      }),
-    ]);
+  if (gs && room.gameTypeCode === "BUNKER" && snapshot.bunker) {
+    const { allPlayerCards, roomEvents, currentVotes, stage1Votes } = snapshot.bunker;
 
-    const mapCard = (pc: (typeof allPlayerCards)[number]): BunkerCardView => ({
+    const mapCard = (pc: LoadedBunkerCard): BunkerCardView => ({
       id: pc.id,
       cardId: pc.cardId,
       categoryCode: pc.card.categoryCode,
@@ -111,19 +215,9 @@ export async function buildPlayerRoomState(
         .map(mapCard);
     }
 
-    const voteStage = gs.phaseCode === "BUNKER_TIEBREAK" ? 2 : 1;
-    const currentVotes = await prisma.vote.findMany({
-      where: { roomId, roundNumber: gs.roundNumber, voteStage },
-    });
     const myVote = currentVotes.find((v) => v.voterPlayerId === targetViewerId);
-
-    let tieCandidates: string[] = [];
-    if (gs.phaseCode === "BUNKER_TIEBREAK") {
-      const stage1Votes = await prisma.vote.findMany({
-        where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 },
-      });
-      tieCandidates = tallyBunkerVotes(stage1Votes).tiedCandidateIds;
-    }
+    const tieCandidates =
+      gs.phaseCode === "BUNKER_TIEBREAK" ? tallyBunkerVotes(stage1Votes).tiedCandidateIds : [];
 
     const bunkerSlotsTotal = gs.bunkerSlotsTotal ?? Math.max(1, Math.floor(room.players.length / 2));
     const roundPlan = getBunkerRoundPlan(room.players.length, bunkerSlotsTotal);
@@ -153,12 +247,12 @@ export async function buildPlayerRoomState(
       isVotingRound: isBunkerVotingRound(gs.roundNumber, room.players.length, bunkerSlotsTotal),
       noVoteRounds: roundPlan.noVoteRounds,
       kicksRemaining: Math.max(0, aliveCount - bunkerSlotsTotal),
-      categories: categoriesRows.map((c) => ({
+      categories: catalogs.bunkerCardCategories.map((c) => ({
         code: c.code,
         label: c.label,
         sortOrder: c.sortOrder,
       })),
-      events: roomEventsRows.map((re) => ({
+      events: roomEvents.map((re) => ({
         id: re.id,
         roundNumber: re.roundNumber,
         title: re.event.title,
@@ -172,16 +266,13 @@ export async function buildPlayerRoomState(
       myVoteTargetId: myVote?.targetPlayerId ?? null,
       tieCandidates,
       voteCounts: null,
-      lastEliminatedNickname:
-        gs.phaseCode !== "BUNKER_RESULT" ? gs.winnerSummary : null,
+      lastEliminatedNickname: gs.phaseCode !== "BUNKER_RESULT" ? gs.winnerSummary : null,
     };
   }
 
-  if (gs && room.gameTypeCode === "MAFIA") {
-    const roles = await prisma.mafiaPlayerRole.findMany({
-      where: { roomId },
-      include: { role: true },
-    });
+  if (gs && room.gameTypeCode === "MAFIA" && snapshot.mafia) {
+    const { roles, nominations, votes, currentNightActions, allCheckActions, prevRoundActions } =
+      snapshot.mafia;
     const myRoleRow = roles.find((r) => r.playerId === targetViewerId);
     const isViewerMafia =
       myRoleRow?.roleCode === "MAFIA" ||
@@ -205,44 +296,16 @@ export async function buildPlayerRoomState(
           })
       : [];
 
-    const nominations = await prisma.mafiaNomination.findMany({
-      where: { roomId, roundNumber: gs.roundNumber },
-    });
-
-    const votes = await prisma.vote.findMany({
-      where: { roomId, roundNumber: gs.roundNumber, voteStage: 1 },
-    });
     const myVote = votes.find((v) => v.voterPlayerId === targetViewerId);
-
-    const nightActions = await prisma.mafiaNightAction.findMany({
-      where: { roomId, roundNumber: gs.roundNumber },
-    });
-    const myNightAction = nightActions.find(
+    const myNightAction = currentNightActions.find(
       (a) => a.actorPlayerId === targetViewerId && a.actionType !== "INFO"
     );
+    const lastCheckAction = allCheckActions.find((a) => a.actorPlayerId === targetViewerId);
 
-    const lastCheckAction = await prisma.mafiaNightAction.findFirst({
-      where: {
-        roomId,
-        actorPlayerId: targetViewerId,
-        resultNote: { not: null },
-      },
-      orderBy: { roundNumber: "desc" },
-    });
-
-    let lastBlockedDoctorTargetId: string | null = null;
-    if (myRoleRow?.roleCode === "DOCTOR" && gs.roundNumber > 1) {
-      const prevHeal = await prisma.mafiaNightAction.findUnique({
-        where: {
-          roomId_roundNumber_actorPlayerId: {
-            roomId,
-            roundNumber: gs.roundNumber - 1,
-            actorPlayerId: targetViewerId,
-          },
-        },
-      });
-      lastBlockedDoctorTargetId = prevHeal?.targetPlayerId ?? null;
-    }
+    const lastBlockedDoctorTargetId =
+      myRoleRow?.roleCode === "DOCTOR" && gs.roundNumber > 1
+        ? (prevRoundActions.find((a) => a.actorPlayerId === targetViewerId)?.targetPlayerId ?? null)
+        : null;
 
     const aliveWithRoles = room.players
       .filter((pl) => pl.isAlive)
@@ -251,7 +314,7 @@ export async function buildPlayerRoomState(
         return { id: pl.id, roleCode: r?.roleCode ?? "CIVILIAN" };
       });
     const nightTotalActors = getRequiredMafiaNightSteps(room.playModeCode, aliveWithRoles);
-    const nightDoneCount = nightActions.filter((a) =>
+    const nightDoneCount = currentNightActions.filter((a) =>
       room.playModeCode === "PASS_AND_PLAY"
         ? a.actionType !== "INFO"
         : a.actionType !== "INFO" && a.actionType !== "SLEEP"
@@ -259,7 +322,7 @@ export async function buildPlayerRoomState(
 
     const mafiaAllyTargets =
       isViewerMafia && gs.phaseCode === "MAFIA_NIGHT" && room.playModeCode !== "PASS_AND_PLAY"
-        ? nightActions
+        ? currentNightActions
             .filter((a) => {
               if (a.actionType !== "KILL") return false;
               const actorRole = roles.find((r) => r.playerId === a.actorPlayerId)?.roleCode;
@@ -267,9 +330,11 @@ export async function buildPlayerRoomState(
             })
             .map((a) => ({
               actorId: a.actorPlayerId,
-              actorNickname: room.players.find((pl) => pl.id === a.actorPlayerId)?.nickname ?? "Мафия",
+              actorNickname:
+                room.players.find((pl) => pl.id === a.actorPlayerId)?.nickname ?? "Мафия",
               targetId: a.targetPlayerId,
-              targetNickname: room.players.find((pl) => pl.id === a.targetPlayerId)?.nickname ?? "Игрок",
+              targetNickname:
+                room.players.find((pl) => pl.id === a.targetPlayerId)?.nickname ?? "Игрок",
             }))
         : [];
 
@@ -301,14 +366,9 @@ export async function buildPlayerRoomState(
     };
   }
 
-  if (gs && room.gameTypeCode === "EMPIRE") {
-    const submissions = await prisma.empireSubmission.findMany({
-      where: { roomId },
-      orderBy: { displayOrder: "asc" },
-    });
-    const mySubs = submissions.filter(
-      (s) => s.playerId === targetViewerId && !s.isBot
-    );
+  if (gs && room.gameTypeCode === "EMPIRE" && snapshot.empire) {
+    const { submissions, allegiances: allegiancesRows, rewatchVotes } = snapshot.empire;
+    const mySubs = submissions.filter((s) => s.playerId === targetViewerId && !s.isBot);
     const playerSubsCount = submissions.filter((s) => !s.isBot).length;
     const wordsPerPlayer = getEmpireWordsPerPlayer(room.subModeCode);
     const subCountByPlayer = new Map<string, number>();
@@ -321,26 +381,14 @@ export async function buildPlayerRoomState(
       .filter(([, cnt]) => cnt >= wordsPerPlayer)
       .map(([pid]) => pid);
 
-    const allegiancesRows = await prisma.empireAllegiance.findMany({
-      where: { roomId },
-    });
     const allegiances: Record<string, string> = {};
     for (const a of allegiancesRows) {
       allegiances[a.playerId] = a.emperorPlayerId;
     }
 
-    const rewatchVotes = gs.empireRewatchActive
-      ? await prisma.empireRewatchVote.findMany({
-          where: { roomId, requestNumber: gs.empireRewatchCount },
-        })
-      : [];
-    const myRewatchVoteRow = rewatchVotes.find(
-      (v) => v.voterPlayerId === targetViewerId
-    );
-
+    const myRewatchVoteRow = rewatchVotes.find((v) => v.voterPlayerId === targetViewerId);
     const flashActive =
-      Boolean(gs.empireFlashEndsAt) &&
-      gs.empireFlashEndsAt!.getTime() > Date.now();
+      Boolean(gs.empireFlashEndsAt) && gs.empireFlashEndsAt!.getTime() > Date.now();
     const canSeeList =
       gs.phaseCode === "EMPIRE_RESULT" ||
       (gs.phaseCode === "EMPIRE_MEMORIZE" && flashActive) ||
@@ -460,7 +508,7 @@ export async function buildPlayerRoomState(
           winnerSummary: gs.winnerSummary,
         }
       : null,
-    subModes: subModesRows.map((sm) => ({
+    subModes: catalogs.subModes.map((sm) => ({
       code: sm.code as GameSubModeCode,
       gameTypeCode: sm.gameTypeCode as GameTypeCode,
       title: sm.title,
@@ -469,7 +517,7 @@ export async function buildPlayerRoomState(
       bestFor: sm.bestFor,
       sortOrder: sm.sortOrder,
     })),
-    mafiaRolesCatalog: mafiaRolesRows.map((r) => ({
+    mafiaRolesCatalog: catalogs.mafiaRoles.map((r) => ({
       code: r.code,
       title: r.title,
       team: r.team,
@@ -492,4 +540,17 @@ export async function buildPlayerRoomState(
     empire,
     chat,
   };
+}
+
+/**
+ * Convenience wrapper for single-player state fetches.
+ */
+export async function buildPlayerRoomState(
+  roomId: string,
+  viewerPlayerId: string,
+  passViewerId?: string
+): Promise<RoomStatePayload | null> {
+  const snapshot = await loadRoomStateSnapshot(roomId);
+  if (!snapshot) return null;
+  return projectRoomStateForPlayer(snapshot, viewerPlayerId, passViewerId);
 }

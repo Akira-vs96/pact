@@ -284,6 +284,7 @@ model BunkerRoomEvent {
   event       BunkerEvent @relation(fields: [eventId], references: [id])
 
   @@index([roomId, roundNumber])
+  @@index([roomId, createdAt])
   @@map("bunker_room_events")
 }
 
