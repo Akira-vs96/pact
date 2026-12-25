@@ -3,7 +3,11 @@ import type { Server as SocketIOServer, Socket } from "socket.io";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { cleanupIfFinishedAndEmpty, cleanupRoomImmediately } from "./cleanup";
-import { buildPlayerRoomState } from "./stateProjection";
+import {
+  buildPlayerRoomState,
+  loadRoomStateSnapshot,
+  projectRoomStateForPlayer,
+} from "./stateProjection";
 import {
   autoRevealBunkerCard,
   beginBunkerRevealPhase,
@@ -140,16 +144,17 @@ async function resolveNextPassViewerId(roomId: string): Promise<string | null> {
 
 async function broadcastRoomState(io: SocketIOServer, roomId: string) {
   const sockets = await io.in(roomId).fetchSockets();
-  await Promise.all(
-    sockets.map(async (s) => {
-      const meta = socketMetaMap.get(s.id);
-      if (!meta || meta.roomId !== roomId) return;
-      const state = await buildPlayerRoomState(roomId, meta.playerId, meta.passViewerId);
-      if (state) {
-        s.emit("room:state", state);
-      }
-    })
-  );
+  if (sockets.length === 0) return;
+  const snapshot = await loadRoomStateSnapshot(roomId);
+  if (!snapshot) return;
+  for (const s of sockets) {
+    const meta = socketMetaMap.get(s.id);
+    if (!meta || meta.roomId !== roomId) continue;
+    const state = projectRoomStateForPlayer(snapshot, meta.playerId, meta.passViewerId);
+    if (state) {
+      s.emit("room:state", state);
+    }
+  }
 }
 
 function scheduleEmpireFlow(io: SocketIOServer, roomId: string) {

@@ -1,4 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  normalizeAllowedVoiceMime,
+  parseMessagesLimit,
+  resolveCorsOrigin,
+  voiceExtensionForMime,
+} from "./validation";
 
 export type ChatChannel = "GENERAL" | "MAFIA" | "DEAD";
 
@@ -58,6 +64,7 @@ export interface Env {
   VOICE_BUCKET: R2Bucket;
   CHAT_ROOM: DurableObjectNamespace<ChatRoomDO>;
   CHAT_SECRET: string;
+  ALLOWED_ORIGINS?: string;
   CALLS_APP_ID?: string;
   CALLS_APP_SECRET?: string;
 }
@@ -68,21 +75,27 @@ const MAX_VOICE_BYTES = 2 * 1024 * 1024;
 const MAX_VOICE_DURATION_MS = 35_000;
 const TTL_SECONDS = 86_400;
 
-function corsHeaders(origin: string | null): Record<string, string> {
+function corsHeaders(origin: string | null, allowedOrigins?: string): Record<string, string> {
   return {
-    "Access-Control-Allow-Origin": origin ?? "*",
+    "Access-Control-Allow-Origin": resolveCorsOrigin(origin, allowedOrigins),
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Pact-Secret",
     "Access-Control-Max-Age": "86400",
+    Vary: "Origin",
   };
 }
 
-function jsonResponse(data: unknown, status = 200, origin: string | null = null): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  origin: string | null = null,
+  allowedOrigins?: string
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      ...corsHeaders(origin),
+      ...corsHeaders(origin, allowedOrigins),
     },
   });
 }
@@ -156,13 +169,38 @@ async function authenticateRequest(
     token = url.searchParams.get("token")?.trim() ?? "";
   }
 
+  if (!env.CHAT_SECRET) {
+    return {
+      error: jsonResponse(
+        { error: "Сервис чата не настроен." },
+        503,
+        origin,
+        env.ALLOWED_ORIGINS
+      ),
+    };
+  }
+
   if (!token) {
-    return { error: jsonResponse({ error: "Требуется токен авторизации чата." }, 401, origin) };
+    return {
+      error: jsonResponse(
+        { error: "Требуется токен авторизации чата." },
+        401,
+        origin,
+        env.ALLOWED_ORIGINS
+      ),
+    };
   }
 
   const payload = await verifyToken(token, env.CHAT_SECRET);
   if (!payload) {
-    return { error: jsonResponse({ error: "Недействительный или истёкший токен." }, 401, origin) };
+    return {
+      error: jsonResponse(
+        { error: "Недействительный или истёкший токен." },
+        401,
+        origin,
+        env.ALLOWED_ORIGINS
+      ),
+    };
   }
 
   if (payload.playModeCode !== "ONLINE") {
@@ -170,13 +208,21 @@ async function authenticateRequest(
       error: jsonResponse(
         { error: "Чат и голос доступны только в режиме «Онлайн» (ONLINE)." },
         403,
-        origin
+        origin,
+        env.ALLOWED_ORIGINS
       ),
     };
   }
 
   if (payload.roomCode.toUpperCase() !== expectedRoomCode.toUpperCase()) {
-    return { error: jsonResponse({ error: "Токен не принадлежит этой комнате." }, 403, origin) };
+    return {
+      error: jsonResponse(
+        { error: "Токен не принадлежит этой комнате." },
+        403,
+        origin,
+        env.ALLOWED_ORIGINS
+      ),
+    };
   }
 
   return { payload };
@@ -303,6 +349,10 @@ export class ChatRoomDO extends DurableObject<Env> {
       const msg = JSON.parse(raw) as Record<string, unknown>;
 
       if (msg.type === "auth:refresh" && typeof msg.token === "string") {
+        if (!this.env.CHAT_SECRET) {
+          ws.close(1011, "Chat secret not configured");
+          return;
+        }
         const verified = await verifyToken(msg.token, this.env.CHAT_SECRET);
         if (!verified || verified.playModeCode !== "ONLINE" || verified.roomCode !== att.roomCode) {
           ws.close(4003, "Access revoked");
@@ -384,8 +434,9 @@ export class ChatRoomDO extends DurableObject<Env> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get("Origin");
+    const allowedOrigins = env.ALLOWED_ORIGINS;
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+      return new Response(null, { status: 204, headers: corsHeaders(origin, allowedOrigins) });
     }
 
     const url = new URL(request.url);
@@ -494,7 +545,7 @@ export default {
         return jsonResponse({ error: "Нет доступа к чтению этого канала." }, 403, origin);
       }
 
-      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") ?? "80")));
+      const limit = parseMessagesLimit(url.searchParams.get("limit"));
       const nowSec = Math.floor(Date.now() / 1000);
       const rows = await env.CHAT_DB.prepare(
         `SELECT id, room_code, channel, player_id, nickname, avatar_color, kind,
@@ -612,21 +663,47 @@ export default {
       const auth = await authenticateRequest(request, env, roomCode);
       if ("error" in auth) return auth.error;
 
-      const form = await request.formData();
+      let form: FormData;
+      try {
+        form = await request.formData();
+      } catch {
+        return jsonResponse({ error: "Некорректный multipart-запрос." }, 400, origin, allowedOrigins);
+      }
+
       const channel = String(form.get("channel") ?? "GENERAL").toUpperCase() as ChatChannel;
       if (!VALID_CHANNELS.has(channel)) {
-        return jsonResponse({ error: "Неизвестный канал." }, 400, origin);
+        return jsonResponse({ error: "Неизвестный канал." }, 400, origin, allowedOrigins);
       }
       if (!auth.payload.writableChannels.includes(channel)) {
-        return jsonResponse({ error: "Отправка ГС в этот канал сейчас заблокирована." }, 403, origin);
+        return jsonResponse(
+          { error: "Отправка ГС в этот канал сейчас заблокирована." },
+          403,
+          origin,
+          allowedOrigins
+        );
       }
 
       const audio = form.get("audio");
       if (!(audio instanceof File)) {
-        return jsonResponse({ error: "Аудиофайл не найден." }, 400, origin);
+        return jsonResponse({ error: "Аудиофайл не найден." }, 400, origin, allowedOrigins);
       }
       if (audio.size === 0 || audio.size > MAX_VOICE_BYTES) {
-        return jsonResponse({ error: "Размер голосового сообщения должен быть до 2 МБ." }, 400, origin);
+        return jsonResponse(
+          { error: "Размер голосового сообщения должен быть до 2 МБ." },
+          400,
+          origin,
+          allowedOrigins
+        );
+      }
+
+      const baseMime = normalizeAllowedVoiceMime(audio.type || "audio/webm");
+      if (!baseMime) {
+        return jsonResponse(
+          { error: "Неподдерживаемый формат аудио." },
+          400,
+          origin,
+          allowedOrigins
+        );
       }
 
       const durationMs = Math.min(
@@ -634,15 +711,14 @@ export default {
         Math.max(500, Number(form.get("durationMs") ?? "1000") || 1000)
       );
 
-      const mime = audio.type || "audio/webm";
-      const ext = mime.includes("ogg") ? "ogg" : mime.includes("mp4") ? "m4a" : "webm";
+      const ext = voiceExtensionForMime(baseMime);
       const id = crypto.randomUUID();
       const voiceKey = `rooms/${roomCode}/${id}.${ext}`;
       const nowSec = Math.floor(Date.now() / 1000);
       const expiresAt = nowSec + TTL_SECONDS;
 
       await env.VOICE_BUCKET.put(voiceKey, await audio.arrayBuffer(), {
-        httpMetadata: { contentType: mime },
+        httpMetadata: { contentType: baseMime },
       });
 
       await env.CHAT_DB.prepare(
@@ -658,7 +734,7 @@ export default {
           auth.payload.nickname,
           auth.payload.avatarColor,
           voiceKey,
-          mime,
+          baseMime,
           durationMs,
           nowSec,
           expiresAt
@@ -675,7 +751,7 @@ export default {
         kind: "VOICE",
         textContent: null,
         voiceUrl: `/api/rooms/${roomCode}/voice/${id}`,
-        voiceMime: mime,
+        voiceMime: baseMime,
         voiceDurationMs: durationMs,
         createdAt: nowSec,
       };
@@ -687,7 +763,7 @@ export default {
         body: JSON.stringify({ channel, message }),
       });
 
-      return jsonResponse({ message }, 201, origin);
+      return jsonResponse({ message }, 201, origin, allowedOrigins);
     }
 
     // 6. Stream voice note from R2
@@ -704,23 +780,36 @@ export default {
         .first<{ channel: ChatChannel; voice_key: string | null; voice_mime: string | null }>();
 
       if (!row || !row.voice_key) {
-        return jsonResponse({ error: "Голосовое сообщение не найдено." }, 404, origin);
+        return jsonResponse({ error: "Голосовое сообщение не найдено." }, 404, origin, allowedOrigins);
       }
       if (!auth.payload.readableChannels.includes(row.channel)) {
-        return jsonResponse({ error: "Нет доступа к этому голосовому сообщению." }, 403, origin);
+        return jsonResponse(
+          { error: "Нет доступа к этому голосовому сообщению." },
+          403,
+          origin,
+          allowedOrigins
+        );
       }
 
       const obj = await env.VOICE_BUCKET.get(row.voice_key);
       if (!obj) {
-        return jsonResponse({ error: "Аудиофайл удалён по сроку хранения." }, 404, origin);
+        return jsonResponse(
+          { error: "Аудиофайл удалён по сроку хранения." },
+          404,
+          origin,
+          allowedOrigins
+        );
       }
 
+      const safeMime = normalizeAllowedVoiceMime(row.voice_mime) ?? "audio/webm";
       return new Response(obj.body, {
         status: 200,
         headers: {
-          "Content-Type": row.voice_mime ?? "audio/webm",
+          "Content-Type": safeMime,
+          "Content-Disposition": "inline",
+          "X-Content-Type-Options": "nosniff",
           "Cache-Control": "private, max-age=3600",
-          ...corsHeaders(origin),
+          ...corsHeaders(origin, allowedOrigins),
         },
       });
     }
@@ -766,7 +855,7 @@ export default {
         status: upstreamRes.status,
         headers: {
           "Content-Type": "application/json; charset=utf-8",
-          ...corsHeaders(origin),
+          ...corsHeaders(origin, allowedOrigins),
         },
       });
     }

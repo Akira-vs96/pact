@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ShieldAlert, Moon, Crown, Sparkles, ArrowRight, Users, X } from "lucide-react";
 import { TopBar } from "@/components/TopBar";
 import { RulesModal } from "@/components/RulesModal";
+import { ServerWakeBanner, parseJsonSafe } from "@/components/ServerWakeBanner";
 import { getOrCreateClientId, saveRoomSession } from "@/hooks/useRoomSocket";
 import type { GameTypeCode } from "@/lib/types";
 
@@ -123,9 +124,13 @@ export default function HomePage() {
           clientId: getOrCreateClientId(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Не удалось войти в комнату.");
+      const { data, error: parseError } = await parseJsonSafe<{
+        code?: string;
+        sessionToken?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.code || !data.sessionToken) {
+        setError(data?.error ?? parseError ?? "Не удалось войти в комнату.");
         return;
       }
       saveRoomSession(data.code, data.sessionToken);
@@ -155,9 +160,13 @@ export default function HomePage() {
           gameTypeCode: selectedGame,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Не удалось создать комнату.");
+      const { data, error: parseError } = await parseJsonSafe<{
+        code?: string;
+        sessionToken?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.code || !data.sessionToken) {
+        setError(data?.error ?? parseError ?? "Не удалось создать комнату.");
         return;
       }
       saveRoomSession(data.code, data.sessionToken);
@@ -316,6 +325,8 @@ export default function HomePage() {
                   </div>
                 )}
 
+                <ServerWakeBanner active={loading} />
+
                 <button
                   type="submit"
                   disabled={loading}
@@ -377,6 +388,8 @@ export default function HomePage() {
                     {error}
                   </div>
                 )}
+
+                <ServerWakeBanner active={loading} />
 
                 <button
                   type="submit"
