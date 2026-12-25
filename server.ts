@@ -14,6 +14,22 @@ const handle = app.getRequestHandler();
 
 app.prepare().then(() => {
   const httpServer = createServer((req, res) => {
+    const reqUrl = req.url ?? "";
+    const pathname = reqUrl.split("?")[0];
+    if (req.method === "GET" && pathname === "/health") {
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          service: "pact",
+          uptimeSec: Math.floor(process.uptime()),
+        })
+      );
+      return;
+    }
     handle(req, res);
   });
 

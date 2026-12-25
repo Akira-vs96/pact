@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, Smartphone, UserX, Users, WifiOff } from "lucide-react";
 import { TopBar } from "@/components/TopBar";
 import { RulesModal } from "@/components/RulesModal";
+import { ServerWakeBanner, parseJsonSafe } from "@/components/ServerWakeBanner";
 import { LobbyView } from "@/components/LobbyView";
 import { BunkerGame } from "@/components/games/BunkerGame";
 import { MafiaGame } from "@/components/games/MafiaGame";
@@ -43,6 +44,7 @@ export function RoomClient() {
   const [kickConfirmTargetId, setKickConfirmTargetId] = useState<string | null>(null);
   const [kicking, setKicking] = useState(false);
 
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevStatusRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
   const prevActingIdRef = useRef<string | null>(null);
@@ -59,7 +61,21 @@ export function RoomClient() {
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 4000);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -90,9 +106,13 @@ export function RoomClient() {
           clientId: getOrCreateClientId(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Не удалось войти.");
+      const { data, error: parseError } = await parseJsonSafe<{
+        code?: string;
+        sessionToken?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.code || !data.sessionToken) {
+        setError(data?.error ?? parseError ?? "Не удалось войти.");
         return;
       }
       saveRoomSession(data.code, data.sessionToken);
@@ -140,7 +160,7 @@ export function RoomClient() {
       const res = await emitWithAck("room:switch-pass-player", { playerId });
       if (!res.ok && res.error) showToast(res.error);
     },
-    [emitWithAck]
+    [emitWithAck, showToast]
   );
 
   const handleSwitchPassPlayerSilent = useCallback(
@@ -148,7 +168,7 @@ export function RoomClient() {
       const res = await emitWithAck("room:switch-pass-player", { playerId });
       if (!res.ok && res.error) showToast(res.error);
     },
-    [emitWithAck]
+    [emitWithAck, showToast]
   );
 
   useEffect(() => {
@@ -507,6 +527,7 @@ export function RoomClient() {
                   {error}
                 </div>
               )}
+              <ServerWakeBanner active={joining} />
               <button
                 type="submit"
                 disabled={joining}
@@ -518,9 +539,12 @@ export function RoomClient() {
             </form>
           </div>
         ) : !state ? (
-          <div className="max-w-md mx-auto pact-surface rounded-3xl p-8 text-center mt-10">
+          <div className="max-w-md mx-auto pact-surface rounded-3xl p-8 text-center mt-10 space-y-4">
             <div className="font-display text-base font-bold animate-pact-pulse">
               Загружаем комнату {code}...
+            </div>
+            <div className="text-left">
+              <ServerWakeBanner active={true} />
             </div>
           </div>
         ) : state.room.statusCode === "LOBBY" ? (
