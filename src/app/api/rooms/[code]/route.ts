@@ -10,6 +10,8 @@ const joinRoomSchema = z.object({
   clientId: z.string().trim().max(64).optional(),
 });
 
+const ROOM_CODE_REGEX = /^[A-Z0-9]{4}$/;
+
 export async function GET(
   _req: Request,
   context: { params: Promise<{ code: string }> }
@@ -17,6 +19,9 @@ export async function GET(
   try {
     const { code } = await context.params;
     const normalized = code.trim().toUpperCase();
+    if (!ROOM_CODE_REGEX.test(normalized)) {
+      return NextResponse.json({ error: "Некорректный код комнаты." }, { status: 400 });
+    }
 
     const room = await prisma.room.findUnique({
       where: { code: normalized },
@@ -48,11 +53,20 @@ export async function POST(
   req: Request,
   context: { params: Promise<{ code: string }> }
 ) {
-  try {
-    const { code } = await context.params;
-    const normalized = code.trim().toUpperCase();
-    const body = await req.json();
+  const { code } = await context.params;
+  const normalized = code.trim().toUpperCase();
+  if (!ROOM_CODE_REGEX.test(normalized)) {
+    return NextResponse.json({ error: "Некорректный код комнаты." }, { status: 400 });
+  }
 
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Некорректный JSON." }, { status: 400 });
+  }
+
+  try {
     const parsed = joinRoomSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -136,6 +150,17 @@ export async function POST(
       sessionToken,
     });
   } catch (err) {
+    if (
+      err &&
+      typeof err === "object" &&
+      "code" in err &&
+      (err as { code?: unknown }).code === "P2002"
+    ) {
+      return NextResponse.json(
+        { error: "Игрок с таким именем уже есть в комнате." },
+        { status: 409 }
+      );
+    }
     console.error("[API] POST /api/rooms/[code] error:", err);
     return NextResponse.json({ error: "Не удалось войти в комнату." }, { status: 500 });
   }

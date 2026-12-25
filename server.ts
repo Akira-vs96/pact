@@ -33,10 +33,18 @@ app.prepare().then(() => {
     handle(req, res);
   });
 
+  const allowedOriginsRaw = process.env.ALLOWED_ORIGIN?.trim();
+  const corsOrigin = allowedOriginsRaw
+    ? allowedOriginsRaw
+        .split(",")
+        .map((o) => o.trim())
+        .filter(Boolean)
+    : "*";
+
   const io = new SocketIOServer(httpServer, {
     path: "/socket.io",
     cors: {
-      origin: "*",
+      origin: corsOrigin,
       methods: ["GET", "POST"],
     },
     pingInterval: 10000,

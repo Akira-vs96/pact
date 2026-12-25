@@ -10,8 +10,14 @@ const createRoomSchema = z.object({
 });
 
 export async function POST(req: Request) {
+  let body: unknown;
   try {
-    const body = await req.json();
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Некорректный JSON." }, { status: 400 });
+  }
+
+  try {
     const parsed = createRoomSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
