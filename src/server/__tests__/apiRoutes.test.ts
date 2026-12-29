@@ -13,13 +13,15 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-import { GET as healthGet } from "@/app/api/health/route";
+import { GET as healthGet, _resetHealthRateLimitForTests } from "@/app/api/health/route";
 import { POST as createRoomPost } from "@/app/api/rooms/route";
 import { GET as roomGet, POST as roomPost } from "@/app/api/rooms/[code]/route";
 
 describe("API route hygiene & health checks", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetHealthRateLimitForTests();
+    delete process.env.HEALTH_CHECK_TOKEN;
   });
 
   it("keeps GET /api/health lightweight without hitting Neon by default", async () => {
@@ -45,6 +47,26 @@ describe("API route hygiene & health checks", () => {
     const body = (await errRes.json()) as { ok: boolean; db: string };
     expect(body.ok).toBe(false);
     expect(body.db).toBe("error");
+  });
+
+  it("blocks unauthorized GET /api/health?db=1 when HEALTH_CHECK_TOKEN is set and rate-limits", async () => {
+    process.env.HEALTH_CHECK_TOKEN = "secret-health-token";
+    const denied = await healthGet(new Request("http://localhost:3000/api/health?db=1"));
+    expect(denied.status).toBe(403);
+    expect(mockQueryRaw).not.toHaveBeenCalled();
+
+    mockQueryRaw.mockResolvedValue([{ "?column?": 1 }]);
+    const req = () =>
+      healthGet(
+        new Request("http://localhost:3000/api/health?db=1", {
+          headers: { "x-health-token": "secret-health-token" },
+        })
+      );
+    expect((await req()).status).toBe(200);
+    expect((await req()).status).toBe(200);
+    expect((await req()).status).toBe(200);
+    expect((await req()).status).toBe(429);
+    delete process.env.HEALTH_CHECK_TOKEN;
   });
 
   it("returns 400 on malformed JSON in POST /api/rooms", async () => {

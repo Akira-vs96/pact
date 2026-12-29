@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   voice_key TEXT,
   voice_mime TEXT,
   voice_duration_ms INTEGER,
+  voice_size_bytes INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
