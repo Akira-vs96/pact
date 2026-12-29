@@ -36,7 +36,10 @@
       "new_sqlite_classes": ["ChatRoomDO"]
     }
   ],
+  "vars": {
+    "CALLS_ENABLED": "false"
+  },
   "triggers": {
-    "crons": ["0 * * * *"]
+    "crons": ["0 */6 * * *"]
   }
 }

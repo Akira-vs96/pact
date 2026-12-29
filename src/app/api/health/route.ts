@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { allowDbHealthCheck, isAuthorizedDbCheck } from "@/server/healthGuard";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -14,6 +15,20 @@ export async function GET(req: Request) {
         timestamp: new Date().toISOString(),
       },
       { headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  if (!isAuthorizedDbCheck(req)) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden" },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  if (!allowDbHealthCheck()) {
+    return NextResponse.json(
+      { ok: false, error: "Too many DB health checks" },
+      { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "60" } }
     );
   }
 

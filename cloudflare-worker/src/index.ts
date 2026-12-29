@@ -65,6 +65,7 @@ export interface Env {
   CHAT_ROOM: DurableObjectNamespace<ChatRoomDO>;
   CHAT_SECRET: string;
   ALLOWED_ORIGINS?: string;
+  CALLS_ENABLED?: string;
   CALLS_APP_ID?: string;
   CALLS_APP_SECRET?: string;
 }
@@ -72,8 +73,75 @@ export interface Env {
 const VALID_CHANNELS = new Set<ChatChannel>(["GENERAL", "MAFIA", "DEAD"]);
 const MAX_TEXT_LENGTH = 500;
 const MAX_VOICE_BYTES = 2 * 1024 * 1024;
+export const MAX_VOICE_BUCKET_BYTES = 500_000_000; // 500 MB decimal hard cap for pact-voice-notes
 const MAX_VOICE_DURATION_MS = 35_000;
 const TTL_SECONDS = 86_400;
+
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const MSG_RATE_LIMIT_MAX = 20;
+const VOICE_RATE_LIMIT_MAX = 5;
+const CALLS_RATE_LIMIT_MAX = 10;
+const MAX_CALLS_SESSIONS_PER_ROOM = 12;
+const CALLS_SESSION_TTL_MS = 60 * 60 * 1000;
+const MAX_RATE_KEYS = 2_000;
+
+const rateLimitHits = new Map<string, number[]>();
+const roomCallsSessions = new Map<string, number[]>();
+
+export function _resetWorkerRateLimitsForTests() {
+  rateLimitHits.clear();
+  roomCallsSessions.clear();
+}
+
+export function isCallsEnabled(env: Pick<Env, "CALLS_ENABLED" | "CALLS_APP_ID" | "CALLS_APP_SECRET">): boolean {
+  return env.CALLS_ENABLED === "true" && Boolean(env.CALLS_APP_ID && env.CALLS_APP_SECRET);
+}
+
+function checkWorkerRateLimit(key: string, max: number, windowMs = RATE_LIMIT_WINDOW_MS): { allowed: boolean; retryAfter: number } {
+  const now = Date.now();
+  if (rateLimitHits.size >= MAX_RATE_KEYS && !rateLimitHits.has(key)) {
+    for (const [k, ts] of rateLimitHits) {
+      const recent = ts.filter((t) => now - t < windowMs);
+      if (recent.length === 0) rateLimitHits.delete(k);
+      else rateLimitHits.set(k, recent);
+    }
+    if (rateLimitHits.size >= MAX_RATE_KEYS) {
+      const firstKey = rateLimitHits.keys().next().value;
+      if (firstKey !== undefined) rateLimitHits.delete(firstKey);
+    }
+  }
+  const recent = (rateLimitHits.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (recent.length >= max) {
+    const retryAfter = Math.max(1, Math.ceil((windowMs - (now - recent[0])) / 1000));
+    return { allowed: false, retryAfter };
+  }
+  recent.push(now);
+  rateLimitHits.set(key, recent);
+  return { allowed: true, retryAfter: 0 };
+}
+
+function allowRoomCallsSession(roomCode: string): boolean {
+  const now = Date.now();
+  const recent = (roomCallsSessions.get(roomCode) ?? []).filter((t) => now - t < CALLS_SESSION_TTL_MS);
+  if (recent.length >= MAX_CALLS_SESSIONS_PER_ROOM) {
+    roomCallsSessions.set(roomCode, recent);
+    return false;
+  }
+  recent.push(now);
+  roomCallsSessions.set(roomCode, recent);
+  return true;
+}
+
+function rateLimitResponse(message: string, retryAfter: number, origin: string | null, allowedOrigins?: string): Response {
+  return new Response(JSON.stringify({ error: message }), {
+    status: 429,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Retry-After": String(retryAfter),
+      ...corsHeaders(origin, allowedOrigins),
+    },
+  });
+}
 
 function corsHeaders(origin: string | null, allowedOrigins?: string): Record<string, string> {
   return {
@@ -447,7 +515,7 @@ export default {
         {
           ok: true,
           service: "pact-chat-worker",
-          callsEnabled: Boolean(env.CALLS_APP_ID && env.CALLS_APP_SECRET),
+          callsEnabled: isCallsEnabled(env),
         },
         200,
         origin
@@ -594,6 +662,11 @@ export default {
       const auth = await authenticateRequest(request, env, roomCode);
       if ("error" in auth) return auth.error;
 
+      const msgRl = checkWorkerRateLimit(`msg:${roomCode}:${auth.payload.playerId}`, MSG_RATE_LIMIT_MAX);
+      if (!msgRl.allowed) {
+        return rateLimitResponse("Слишком много сообщений. Подождите немного.", msgRl.retryAfter, origin, allowedOrigins);
+      }
+
       const body = (await request.json().catch(() => ({}))) as {
         channel?: string;
         text?: string;
@@ -663,6 +736,11 @@ export default {
       const auth = await authenticateRequest(request, env, roomCode);
       if ("error" in auth) return auth.error;
 
+      const voiceRl = checkWorkerRateLimit(`voice:${roomCode}:${auth.payload.playerId}`, VOICE_RATE_LIMIT_MAX);
+      if (!voiceRl.allowed) {
+        return rateLimitResponse("Слишком много голосовых сообщений. Подождите немного.", voiceRl.retryAfter, origin, allowedOrigins);
+      }
+
       let form: FormData;
       try {
         form = await request.formData();
@@ -717,14 +795,29 @@ export default {
       const nowSec = Math.floor(Date.now() / 1000);
       const expiresAt = nowSec + TTL_SECONDS;
 
+      const usedRow = await env.CHAT_DB.prepare(
+        "SELECT COALESCE(SUM(voice_size_bytes), 0) AS used_bytes FROM chat_messages WHERE kind = 'VOICE' AND expires_at > ?"
+      )
+        .bind(nowSec)
+        .first<{ used_bytes: number }>();
+
+      if (Number(usedRow?.used_bytes ?? 0) + audio.size > MAX_VOICE_BUCKET_BYTES) {
+        return jsonResponse(
+          { error: "Превышен лимит хранилища голосовых сообщений (500 МБ)." },
+          507,
+          origin,
+          allowedOrigins
+        );
+      }
+
       await env.VOICE_BUCKET.put(voiceKey, await audio.arrayBuffer(), {
         httpMetadata: { contentType: baseMime },
       });
 
       await env.CHAT_DB.prepare(
         `INSERT INTO chat_messages
-         (id, room_code, channel, player_id, nickname, avatar_color, kind, voice_key, voice_mime, voice_duration_ms, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'VOICE', ?, ?, ?, ?, ?)`
+         (id, room_code, channel, player_id, nickname, avatar_color, kind, voice_key, voice_mime, voice_duration_ms, voice_size_bytes, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'VOICE', ?, ?, ?, ?, ?, ?)`
       )
         .bind(
           id,
@@ -736,6 +829,7 @@ export default {
           voiceKey,
           baseMime,
           durationMs,
+          audio.size,
           nowSec,
           expiresAt
         )
@@ -820,10 +914,20 @@ export default {
       if ("error" in auth) return auth.error;
 
       if (!auth.payload.voiceChannel) {
-        return jsonResponse({ error: "Голосовой канал сейчас заблокирован для вас." }, 403, origin);
+        return jsonResponse({ error: "Голосовой канал сейчас заблокирован для вас." }, 403, origin, allowedOrigins);
       }
-      if (!env.CALLS_APP_ID || !env.CALLS_APP_SECRET) {
-        return jsonResponse({ error: "Cloudflare Calls не настроен." }, 503, origin);
+      if (!isCallsEnabled(env)) {
+        return jsonResponse(
+          { error: "Голосовые звонки отключены (CALLS_ENABLED=false)." },
+          503,
+          origin,
+          allowedOrigins
+        );
+      }
+
+      const callsRl = checkWorkerRateLimit(`calls:${roomCode}:${auth.payload.playerId}`, CALLS_RATE_LIMIT_MAX);
+      if (!callsRl.allowed) {
+        return rateLimitResponse("Слишком много запросов к голосовому серверу.", callsRl.retryAfter, origin, allowedOrigins);
       }
 
       const callsSubPath = subPath.slice("/calls".length);
@@ -832,7 +936,16 @@ export default {
         /^\/sessions\/[A-Za-z0-9_-]+\/(tracks\/new|renegotiate|tracks\/close)$/.test(callsSubPath);
 
       if (!allowedCallsPath) {
-        return jsonResponse({ error: "Неизвестный endpoint Calls." }, 404, origin);
+        return jsonResponse({ error: "Неизвестный endpoint Calls." }, 404, origin, allowedOrigins);
+      }
+
+      if (callsSubPath === "/sessions/new" && !allowRoomCallsSession(roomCode)) {
+        return rateLimitResponse(
+          `Достигнут лимит голосовых сессий для комнаты (${MAX_CALLS_SESSIONS_PER_ROOM}/ч).`,
+          60,
+          origin,
+          allowedOrigins
+        );
       }
 
       const upstreamUrl = `https://rtc.live.cloudflare.com/v1/apps/${env.CALLS_APP_ID}${callsSubPath}`;
@@ -865,6 +978,16 @@ export default {
 
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
     const nowSec = Math.floor(Date.now() / 1000);
+    const expiredCheck = await env.CHAT_DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM chat_messages WHERE expires_at < ?"
+    )
+      .bind(nowSec)
+      .first<{ cnt: number }>();
+
+    if (Number(expiredCheck?.cnt ?? 0) === 0) {
+      return;
+    }
+
     const expiredVoice = await env.CHAT_DB.prepare(
       "SELECT voice_key FROM chat_messages WHERE expires_at < ? AND voice_key IS NOT NULL LIMIT 500"
     )
