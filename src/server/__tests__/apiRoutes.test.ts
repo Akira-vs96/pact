@@ -13,14 +13,15 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-import { GET as healthGet, _resetHealthRateLimitForTests } from "@/app/api/health/route";
+import { GET as healthGet } from "@/app/api/health/route";
+import { resetHealthRateLimit } from "@/server/healthGuard";
 import { POST as createRoomPost } from "@/app/api/rooms/route";
 import { GET as roomGet, POST as roomPost } from "@/app/api/rooms/[code]/route";
 
 describe("API route hygiene & health checks", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    _resetHealthRateLimitForTests();
+    resetHealthRateLimit();
     delete process.env.HEALTH_CHECK_TOKEN;
   });
 
