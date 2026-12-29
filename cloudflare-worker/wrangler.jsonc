@@ -37,7 +37,7 @@
     }
   ],
   "vars": {
-    "CALLS_ENABLED": "false"
+    "CALLS_ENABLED": "true"
   },
   "triggers": {
     "crons": ["0 */6 * * *"]
